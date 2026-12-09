@@ -183,27 +183,46 @@ internal fun historyPage(
     }
 }
 
-internal fun historySummary(item: ProxyHttpRequestResponse): JsonObject {
-    val request = item.finalRequest()
-    val response = item.response()
-    val parameterNames = safeHistory { request.parameters().map { it.name() }.distinct() }.orEmpty()
-    val rawEndpoint = safeHistory { request.url().substringBefore('?').substringBefore('#') }.orEmpty()
+internal fun historySummary(
+    item: ProxyHttpRequestResponse,
+    fields: Set<String>? = null,
+    omitNulls: Boolean = false
+): JsonObject {
+    val request by lazy(LazyThreadSafetyMode.NONE) { item.finalRequest() }
+    val response by lazy(LazyThreadSafetyMode.NONE) { item.response() }
+    val parameterNames by lazy(LazyThreadSafetyMode.NONE) {
+        safeHistory { request.parameters().map { it.name() }.distinct() }.orEmpty()
+    }
+    val url by lazy(LazyThreadSafetyMode.NONE) { safeHistory { request.url() }.orEmpty() }
+    val endpoint by lazy(LazyThreadSafetyMode.NONE) { url.substringBefore('?').substringBefore('#') }
     return buildJsonObject {
-        put("id", item.id())
-        put("color", (item.annotations().highlightColor() ?: HighlightColor.NONE).name)
-        put("method", safeHistory { request.method().take(32) }?.let(::JsonPrimitive) ?: JsonNull)
-        put("endpoint", rawEndpoint.take(2048))
-        put("httpVersion", safeHistory { request.httpVersion() }?.let(::JsonPrimitive) ?: JsonNull)
-        put("statusCode", safeHistory { response?.statusCode()?.toInt() }?.let(::JsonPrimitive) ?: JsonNull)
-        put("mimeType", safeHistory { response?.mimeType()?.name }?.let(::JsonPrimitive) ?: JsonNull)
-        put("requestBytes", safeHistory { request.toByteArray().length() } ?: 0)
-        put("responseBytes", safeHistory { response?.toByteArray()?.length() } ?: 0)
-        put("parameterNames", JsonArray(parameterNames.take(100).map { JsonPrimitive(it.take(128)) }))
-        put("parameterNamesTruncated", parameterNames.size > 100 || parameterNames.any { it.length > 128 })
-        put("endpointTruncated", rawEndpoint.length > 2048)
+        fun field(name: String, read: () -> JsonElement) {
+            if (fields != null && name !in fields) return
+            val value = read()
+            if (!omitNulls || value != JsonNull) put(name, value)
+        }
+        field("id") { JsonPrimitive(item.id()) }
+        field("color") { JsonPrimitive((item.annotations().highlightColor() ?: HighlightColor.NONE).name) }
+        field("method") { safeHistory { request.method().take(32) }?.let(::JsonPrimitive) ?: JsonNull }
+        field("endpoint") { JsonPrimitive(endpoint.take(2048)) }
+        field("httpVersion") { safeHistory { request.httpVersion() }?.let(::JsonPrimitive) ?: JsonNull }
+        field("statusCode") { safeHistory { response?.statusCode()?.toInt() }?.let(::JsonPrimitive) ?: JsonNull }
+        field("mimeType") { safeHistory { response?.mimeType()?.name }?.let(::JsonPrimitive) ?: JsonNull }
+        field("requestBytes") { JsonPrimitive(safeHistory { request.toByteArray().length() } ?: 0) }
+        field("responseBytes") { JsonPrimitive(safeHistory { response?.toByteArray()?.length() } ?: 0) }
+        field("parameterNames") { JsonArray(parameterNames.take(100).map { JsonPrimitive(it.take(128)) }) }
+        field("parameterNamesTruncated") {
+            JsonPrimitive(parameterNames.size > 100 || parameterNames.any { it.length > 128 })
+        }
+        field("endpointTruncated") { JsonPrimitive(endpoint.length > 2048) }
         // Timing is observed response-start latency, not proof of any server-side behavior.
-        put("responseStartMillis", item.timingData()?.timeBetweenRequestSentAndStartOfResponse()?.toMillis()
-            ?.let(::JsonPrimitive) ?: JsonNull)
+        field("responseStartMillis") {
+            item.timingData()?.timeBetweenRequestSentAndStartOfResponse()?.toMillis()?.let(::JsonPrimitive) ?: JsonNull
+        }
+        if (fields != null) {
+            field("host") { JsonPrimitive(safeHistory { request.httpService().host() }.orEmpty()) }
+            field("path") { JsonPrimitive(indexedHistoryPath(url)) }
+        }
     }
 }
 

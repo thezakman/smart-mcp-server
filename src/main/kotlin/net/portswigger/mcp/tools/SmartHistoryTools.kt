@@ -19,7 +19,6 @@ import net.portswigger.mcp.config.McpConfig
 import net.portswigger.mcp.schema.ToolField
 import net.portswigger.mcp.security.DataAccessSecurity
 import net.portswigger.mcp.security.DataAccessType
-import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
@@ -111,24 +110,24 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
             val pageSequence = pageCursor?.lastId?.let { lastId ->
                 snapshot.asSequence().filter { isAfterHistoryCursor(it, lastId, pageCursor.lastMetric, normalizedSort) }
             } ?: snapshot.asSequence().drop(requestedOffset)
-            val candidates = pageSequence.take(count).map { entry ->
-                HistorySearchCandidate(entry, projectHistorySummary(smartHistorySummary(entry.item), fields.toSet(), omitNulls))
-            }.toList()
+            val selectedFields = fields.toSet()
             buildBudgetedSearchPage(
                 total = snapshot.size,
                 offset = requestedOffset,
                 snapshotMaxId = snapshotMaxId,
-                candidates = candidates,
+                remaining = pageSequence.iterator(),
+                count = count,
                 maxOutputChars = maxOutputChars,
                 sort = normalizedSort,
                 queryHash = queryHash
-            ).toString()
+            ) { entry -> historySummary(entry.item, selectedFields, omitNulls) }
         }
     }
 
     mcpTool<GetHttpExchange>(
         "Read selected parts of one Proxy HTTP exchange by native Burp ID. Raw captured content is unchanged by " +
-            "default. The complete JSON response is bounded by maxOutputChars; follow each part's nextOffset.",
+            "default. The JSON result is bounded by maxOutputChars. Use a part's nextOffset to read more of it. " +
+            "The complete flag indicates whether any requested part was omitted from the result.",
         behavior = READ_ONLY_TOOL
     ) {
         require(id >= 0) { "id must be a non-negative native Burp ID" }
@@ -276,73 +275,65 @@ private fun encodeStableHistoryCursor(
     return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray(StandardCharsets.UTF_8))
 }
 
-private fun smartHistorySummary(item: ProxyHttpRequestResponse): JsonObject {
-    val request = item.finalRequest()
-    val url = safeSmart { request.url() }.orEmpty()
-    return JsonObject(historySummary(item).toMutableMap().apply {
-        put("host", JsonPrimitive(safeSmart { request.httpService().host() }.orEmpty()))
-        put("path", JsonPrimitive(indexedHistoryPath(url)))
-    })
-}
-
-internal fun projectHistorySummary(summary: JsonObject, fields: Set<String>, omitNulls: Boolean): JsonObject =
-    JsonObject(summary.filter { (name, value) -> name in fields && (!omitNulls || value !is JsonNull) })
-
-private data class HistorySearchCandidate(val entry: IndexedHttpHistory, val json: JsonObject)
-
-private fun buildBudgetedSearchPage(
+internal fun buildBudgetedSearchPage(
     total: Int,
     offset: Int,
     snapshotMaxId: Int?,
-    candidates: List<HistorySearchCandidate>,
+    remaining: Iterator<IndexedHttpHistory>,
+    count: Int,
     maxOutputChars: Int,
     sort: String,
-    queryHash: String
-): JsonObject {
-    val accepted = mutableListOf<HistorySearchCandidate>()
-    for (candidate in candidates) {
-        val trial = searchPageJson(
-            total, offset, snapshotMaxId, accepted + candidate, hasMore = true,
-            truncatedByBudget = false, sort = sort, queryHash = queryHash
-        )
-        if (trial.toString().length > maxOutputChars) break
-        accepted += candidate
+    queryHash: String,
+    summarize: (IndexedHttpHistory) -> JsonObject
+): String {
+    val rows = ArrayList<Pair<IndexedHttpHistory, String>>(count)
+    var itemsChars = 0
+    var stoppedByBudget = false
+    while (rows.size < count && remaining.hasNext()) {
+        val entry = remaining.next()
+        val encoded = summarize(entry).toString()
+        val addedChars = encoded.length + if (rows.isEmpty()) 0 else 1
+        if (addedChars > maxOutputChars - itemsChars) {
+            stoppedByBudget = true
+            break
+        }
+        rows += entry to encoded
+        itemsChars += addedChars
     }
-    val nextOffset = offset + accepted.size
-    val hasMore = nextOffset < total
-    val result = searchPageJson(
-        total,
-        offset,
-        snapshotMaxId,
-        accepted,
-        hasMore,
-        truncatedByBudget = accepted.size < candidates.size,
-        sort = sort,
-        queryHash = queryHash
-    )
-    check(result.toString().length <= maxOutputChars) { "maxOutputChars is too small for search metadata" }
-    return result
-}
-
-private fun searchPageJson(
-    total: Int,
-    offset: Int,
-    snapshotMaxId: Int?,
-    items: List<HistorySearchCandidate>,
-    hasMore: Boolean,
-    truncatedByBudget: Boolean,
-    sort: String,
-    queryHash: String
-): JsonObject = buildJsonObject {
-    put("total", total)
-    put("offset", offset)
-    put("returned", items.size)
-    put("snapshotMaxId", snapshotMaxId?.let(::JsonPrimitive) ?: JsonNull)
-    put("nextCursor", if (hasMore && items.isNotEmpty()) JsonPrimitive(
-        encodeStableHistoryCursor(snapshotMaxId, offset + items.size, items.last().entry, sort, queryHash)
-    ) else JsonNull)
-    put("truncatedByBudget", truncatedByBudget)
-    put("items", JsonArray(items.map { it.json }))
+    // A keyset cursor can outlive rows on earlier pages. Its offset is informational.
+    val moreRows = stoppedByBudget || remaining.hasNext()
+    for (returned in rows.size downTo 0) {
+        val truncatedByBudget = stoppedByBudget || returned < rows.size
+        require(returned > 0 || !truncatedByBudget) {
+            "The first matching history item exceeds maxOutputChars; increase it or request fewer fields"
+        }
+        val nextCursor = if (returned > 0 && (moreRows || truncatedByBudget)) {
+            require(offset <= Int.MAX_VALUE - returned) { "History cursor offset exceeds the supported range" }
+            encodeStableHistoryCursor(snapshotMaxId, offset + returned, rows[returned - 1].first, sort, queryHash)
+        } else null
+        val metadata = buildJsonObject {
+            put("total", total)
+            put("offset", offset)
+            put("returned", returned)
+            put("snapshotMaxId", snapshotMaxId?.let(::JsonPrimitive) ?: JsonNull)
+            put("nextCursor", nextCursor?.let(::JsonPrimitive) ?: JsonNull)
+            put("truncatedByBudget", truncatedByBudget)
+        }
+        // Rows already contain escaped JSON. Count the exact envelope before copying them into the result.
+        val prefix = metadata.toString().dropLast(1) + ",\"items\":["
+        if (prefix.length + itemsChars + 2 <= maxOutputChars) {
+            return buildString(prefix.length + itemsChars + 2) {
+                append(prefix)
+                for (i in 0 until returned) {
+                    if (i > 0) append(',')
+                    append(rows[i].second)
+                }
+                append("]}")
+            }
+        }
+        if (returned > 0) itemsChars -= rows[returned - 1].second.length + if (returned > 1) 1 else 0
+    }
+    error("maxOutputChars is too small for search metadata")
 }
 
 private fun historySortMetric(entry: IndexedHttpHistory, sort: String): Long = when (sort) {
@@ -401,7 +392,7 @@ internal fun matchesJsonContent(
     }
 }
 
-private fun buildBudgetedExchange(
+internal fun buildBudgetedExchange(
     item: ProxyHttpRequestResponse,
     parts: Set<String>,
     fields: Set<String>,
@@ -412,34 +403,31 @@ private fun buildBudgetedExchange(
     compact: Boolean,
     omitNulls: Boolean
 ): JsonObject {
+    val response = item.response()
+    val id = item.id()
     val values = linkedMapOf<String, JsonElement>(
         "source" to JsonPrimitive("PROXY"),
-        "id" to JsonPrimitive(item.id()),
+        "id" to JsonPrimitive(id),
         "resourceUris" to buildJsonObject {
-            put("request", "burp://proxy/${item.id()}/request")
-            if (item.response() != null) put("response", "burp://proxy/${item.id()}/response")
+            put("request", "burp://proxy/$id/request")
+            if (response != null) put("response", "burp://proxy/$id/response")
         }
     )
     if ("SUMMARY" in parts) {
-        values["summary"] = projectHistorySummary(smartHistorySummary(item), fields, omitNulls)
+        values["summary"] = historySummary(item, fields, omitNulls)
     }
     val omitted = mutableListOf<String>()
-    val rawParts = listOf(
-        "REQUEST" to item.finalRequest().toString(),
-        "RESPONSE" to item.response()?.toString(),
-        "NOTES" to item.annotations().notes().orEmpty()
-    )
-    for ((part, raw) in rawParts) {
+    for (part in listOf("REQUEST", "RESPONSE", "NOTES")) {
         if (part !in parts) continue
-        if (raw == null) {
-            values[part.lowercase()] = JsonNull
+        val key = part.lowercase(Locale.ROOT)
+        if (part == "RESPONSE" && response == null) {
+            values[key] = JsonNull
             continue
         }
-        val key = part.lowercase()
         val remaining = maxOutputChars - JsonObject(values).toString().length - 256
         if (remaining < 512) {
             omitted += part
-            values[part.lowercase()] = buildJsonObject {
+            values[key] = buildJsonObject {
                 put("text", "")
                 put("offset", contentOffset)
                 put("nextOffset", contentOffset)
@@ -448,6 +436,11 @@ private fun buildBudgetedExchange(
                 put("retrieval", "Request this part alone with the same contentOffset, or use its burp:// resource URI")
             }
             continue
+        }
+        val raw = when (part) {
+            "REQUEST" -> item.finalRequest().toString()
+            "RESPONSE" -> checkNotNull(response).toString()
+            else -> item.annotations().notes().orEmpty()
         }
         val allowed = minOf(maxMessageChars, (remaining - 256).coerceAtLeast(256))
         var window = messageWindow(raw, contentOffset, allowed, redactSecrets, compact)

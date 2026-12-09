@@ -512,12 +512,15 @@ Examples of MCP tool arguments:
 {"hostContains":"api.example.test","methods":["POST"],"statusCodes":[200,401],"fields":["id","method","host","path","statusCode"],"count":10,"maxOutputChars":12000}
 ```
 
-Use the returned `nextCursor` for a stable next page. For selected raw evidence:
+Use the returned `nextCursor` with the same filters, fields and sort. For metadata alone, pass
+`"parts":["SUMMARY"]` to `get_http_exchange`. For a response body, start with:
 
 ```json
-{"id":105,"parts":["SUMMARY","REQUEST","RESPONSE"],"fields":["id","method","host","path","statusCode"],"contentOffset":0,"maxMessageChars":10000,"maxOutputChars":24000}
+{"id":105,"parts":["RESPONSE"],"contentOffset":0,"maxMessageChars":10000,"maxOutputChars":24000}
 ```
 
+Follow the part's `nextOffset` if more content is needed. The `complete` flag indicates whether any
+requested part was omitted due to the output budget. An individual part can still have more content.
 The result also advertises `burp://proxy/105/request` and `burp://proxy/105/response`. MCP clients that support
 resources can read either complete raw message on demand without placing the full exchange in every tool result.
 

@@ -18,8 +18,8 @@ internal val SERVER_INSTRUCTIONS = """
     Start with compact index tools and fetch full messages only by their returned native ID or stable key.
     Prefer search_http_history or get_proxy_http_history_summary, then list_site_map, list_organizer_items,
     get_repeater_traffic and get_intruder_traffic. Use get_proxy_http_history_regex for bounded content search
-    and get_http_exchange for selected Proxy messages. Request only the fields and parts
-    needed, keep count small, reuse nextCursor, and follow a message part's nextOffset when present.
+    and get_http_exchange for selected Proxy messages. Choose fields before the first page and keep them
+    when reusing nextCursor. Request only the parts needed, such as SUMMARY for metadata or RESPONSE for body evidence.
 
     Captured request and response content is returned unchanged by default, including authentication data.
     Do not claim behavior that was not observed. Distinguish captured evidence, local tab creation and a request
@@ -27,8 +27,9 @@ internal val SERVER_INSTRUCTIONS = """
     profiles, use the sending tools carefully. Preview mutations before sending them. Every send remains subject to Burp's per-target approval and
     the configured concurrency limit. Do not turn a single mutation into a batch or retry it automatically.
 
-    Direct HTTP sends return a persistent in-session exchangeId and messageId. Retrieve every response chunk with
-    get_captured_exchange_by_id, then save it to Organizer when it should become project evidence.
+    Direct HTTP sends return an in-session exchangeId and messageId. Retrieve more chunks with
+    get_captured_exchange_by_id when needed to answer the question or collect complete evidence.
+    Follow nextOffset for the part you still need, and save the exchange to Organizer when it should become project evidence.
 
     For WebSocket interaction, open one reviewed upgrade request with open_web_socket, use the returned sessionId,
     send only one reviewed frame at a time, and poll get_web_socket_session_messages with afterMessageId. Replay a
