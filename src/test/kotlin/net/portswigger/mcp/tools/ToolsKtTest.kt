@@ -52,6 +52,7 @@ class ToolsKtTest {
     private val serverManager = KtorServerManager(api)
     private val testPort = findAvailablePort()
     private var serverStarted = false
+    private var selectedToolProfile = "FULL"
     private val config: McpConfig
     private val mockHeaders = mutableListOf<HttpHeader>()
     private val capturedRequest = slot<HttpRequest>()
@@ -69,7 +70,7 @@ class ToolsKtTest {
             every { getBoolean("_alwaysAllowOrganizer") } returns false
             every { getString("host") } returns "127.0.0.1"
             every { getString("_autoApproveTargets") } returns ""
-            every { getString("_toolProfile") } returns "FULL"
+            every { getString("_toolProfile") } answers { selectedToolProfile }
             every { getInteger("port") } returns testPort
             every { getInteger("_maxConcurrentRequests") } returns 2
             every { setBoolean(any(), any()) } answers {
@@ -1076,6 +1077,42 @@ class ToolsKtTest {
                 every { it.dnsDetails() } returns Optional.ofNullable(dnsDetails)
                 every { it.httpDetails() } returns Optional.ofNullable(httpDetails)
                 every { it.smtpDetails() } returns Optional.ofNullable(smtpDetails)
+            }
+        }
+
+        @Test
+        fun `collaborator payload can be polled after restarting into read only profile`() = runBlocking {
+            val payload = mockk<CollaboratorPayload>()
+            val id = mockk<InteractionId>()
+            every { id.toString() } returns "persistent-payload"
+            every { payload.id() } returns id
+            every { payload.toString() } returns "persistent-payload.collaborator.invalid"
+            every { collaboratorClient.generatePayload() } returns payload
+            val interaction = mockInteraction("persistent-payload", InteractionType.DNS)
+            every { collaboratorClient.getAllInteractions() } returns listOf(interaction)
+            client.callTool("generate_collaborator_payload", emptyMap()).expectTextContent()
+            client.close()
+            serverManager.stop {}
+            selectedToolProfile = "READ_ONLY"
+            val restarted = java.util.concurrent.CompletableFuture<Unit>()
+            serverManager.start(config) { state ->
+                when (state) {
+                    ServerState.Running -> restarted.complete(Unit)
+                    is ServerState.Failed -> restarted.completeExceptionally(state.exception)
+                    else -> Unit
+                }
+            }
+            restarted.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            val reconnected = net.portswigger.mcp.TestSseMcpClient()
+            try {
+                reconnected.connectToServer("http://127.0.0.1:$testPort")
+                assertFalse(reconnected.listTools().any { it.name == "generate_collaborator_payload" })
+                val result = reconnected.callTool("get_collaborator_interactions", emptyMap()).expectTextContent()
+                assertTrue(result.contains("persistent-payload"), result)
+                verify(exactly = 1) { collaborator.createClient() }
+                verify(exactly = 1) { collaboratorClient.getAllInteractions() }
+            } finally {
+                reconnected.close()
             }
         }
 

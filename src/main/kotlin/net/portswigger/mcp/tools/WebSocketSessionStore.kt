@@ -69,17 +69,19 @@ internal object WebSocketSessionStore {
         port: Int,
         secure: Boolean
     ): ManagedWebSocketSession {
+        val evictedRegistrations = ArrayList<Registration>()
         val state = synchronized(lock) {
             check(sessions.values.count { it.metadata.open } < MAX_ACTIVE_SESSIONS) {
                 "Active WebSocket session limit ($MAX_ACTIVE_SESSIONS) reached; close a session first"
             }
-            evictClosedSessions()
+            evictClosedSessions(evictedRegistrations)
             val metadata = ManagedWebSocketSession(
                 id = "ws-${UUID.randomUUID()}", endpoint = endpoint, hostname = hostname,
                 port = port, secure = secure, createdAt = Instant.now().toString()
             )
             State(metadata, socket).also { sessions[metadata.id] = it }
         }
+        evictedRegistrations.forEach { deregister(it) }
         val registration = try {
             socket.registerMessageHandler(object : ExtensionWebSocketMessageHandler {
                 override fun textMessageReceived(textMessage: TextMessage) {
@@ -102,7 +104,7 @@ internal object WebSocketSessionStore {
         }
         val attached = synchronized(lock) {
             if (sessions[state.metadata.id] === state) {
-                state.registration = registration
+                if (state.metadata.open) state.registration = registration
                 snapshot(state.metadata)
             } else null
         }
@@ -111,6 +113,7 @@ internal object WebSocketSessionStore {
             runCatching { if (registration.isRegistered) registration.deregister() }
             error("WebSocket session closed while registering its handler")
         }
+        if (!attached.open) deregister(registration)
         return attached
     }
 
@@ -148,15 +151,22 @@ internal object WebSocketSessionStore {
     }
 
     fun close(id: String): ManagedWebSocketSession {
-        val state = synchronized(lock) { requireState(id) }
-        val closeFailure = runCatching { if (state.metadata.open) state.socket.close() }.exceptionOrNull()
-        synchronized(lock) {
-            markClosedLocked(state, "MCP_CLOSE")
-            runCatching { state.registration?.takeIf { it.isRegistered }?.deregister() }
-            state.registration = null
+        val (state, wasOpen, registration) = synchronized(lock) {
+            val state = requireState(id)
+            Triple(state, state.metadata.open, state.registration).also {
+                markClosedLocked(state, "MCP_CLOSE")
+                state.registration = null
+            }
         }
+        // Detach before callbacks: concurrent closes must not close/deregister twice.
+        val closeFailure = runCatching { if (wasOpen) state.socket.close() }.exceptionOrNull()
+        registration?.let(::deregister)
         closeFailure?.let { throw it }
         return synchronized(lock) { snapshot(state.metadata) }
+    }
+
+    private fun deregister(registration: Registration) {
+        runCatching { if (registration.isRegistered) registration.deregister() }
     }
 
     fun closeAll() {
@@ -228,11 +238,12 @@ internal object WebSocketSessionStore {
         return sessions[id] ?: error("Unknown or expired WebSocket session: $id")
     }
 
-    private fun evictClosedSessions() {
+    private fun evictClosedSessions(evictedRegistrations: MutableList<Registration>) {
         while (sessions.size >= MAX_RETAINED_SESSIONS) {
             val oldestClosed = sessions.entries.firstOrNull { !it.value.metadata.open }
                 ?: error("WebSocket session retention limit reached; close an active session first")
-            runCatching { oldestClosed.value.registration?.takeIf { it.isRegistered }?.deregister() }
+            oldestClosed.value.registration?.let(evictedRegistrations::add)
+            oldestClosed.value.registration = null
             sessions.remove(oldestClosed.key)
         }
     }

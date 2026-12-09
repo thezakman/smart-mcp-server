@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.14.2</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.14.3</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.14.2` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.14.3` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -286,7 +286,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.14.2 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.14.3 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -328,6 +328,12 @@ thread; message processing runs on a bounded background queue, and UI queries ti
 of waiting indefinitely. Callbacks outside the event thread reuse only an already established exact request identity
 for history capture; otherwise that observation is skipped rather than attributed to a later tab selection. This can
 leave gaps in observed history. Queued observations are discarded on unload or when the queue is full.
+
+### Install the Burp MCP skill
+
+The repository includes a portable [`burp-mcp` skill](skills/burp-mcp/SKILL.md) for traffic analysis,
+UI navigation, Collaborator polling and optional screenshot evidence. See [installation instructions](skills/README.md)
+for Codex and other clients. Installing the skill does not install or connect the MCP server.
 
 ### Show evidence before capturing a screenshot
 
@@ -693,3 +699,16 @@ Extend the Paginated interface to add auto-pagination support. Paginated tools r
 Use `list_repeater_tabs` + `select_repeater_tab` for exact Repeater titles, `select_organizer_item` for native Organizer IDs in the visible collection, or `select_burp_tool` for top-level tabs such as MCP. Navigation results include a next-step reminder and keep `contentVerified=false`. Inspect the screenshot pixels: UI selection alone does not prove the requested content is rendered.
 
 Recompute content-fitted crops for each payload/response and leave profile names unset unless a fixed region was explicitly requested. Let the user confirm/adjust. Reuse the same companion connection between preview and selector. Inspect saved images, use duplicate guards for batches, and return real evidence IDs/paths. If the screenshot companion or image-viewing capability is absent, offer manual OS capture or another available screenshot tool and continue native Burp operations; do not demand installation or claim an image was captured. The guide is available in Core, Full and Read-only; navigation remains excluded from Read-only.
+
+### Operational control and Collaborator continuity
+
+The Collaborator client is retained across MCP server stop/start and tool-profile changes while the extension
+remains loaded. `get_collaborator_interactions` can poll earlier MCP payloads after reconnecting, including in
+Read-only mode. Reloading the extension or restarting Burp is a different lifecycle; persistence across those
+events and access to other Collaborator clients are not provided.
+
+Endpoint validation accepts localhost/127.0.0.1 plus an explicitly configured bind hostname/IP, using the bound
+port consistently in CORS, SSE and Streamable HTTP. A wildcard bind (`0.0.0.0`) is not an arbitrary Host allowlist;
+configure the actual interface address or hostname for remote clients. These rules concern the MCP endpoint,
+not the target hosts, payloads, credentials or headers sent by Burp. Remote endpoint access still requires the
+operator's network/access controls; Host validation is not client authentication.

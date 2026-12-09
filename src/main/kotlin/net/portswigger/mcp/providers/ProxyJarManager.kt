@@ -31,11 +31,12 @@ class ProxyJarManager(private val logging: Logging) {
             ?: throw RuntimeException("Could not find $PROXY_JAR_NAME in extension resources")
 
         val digest = MessageDigest.getInstance("SHA-256")
-        val resourceBytes = resourceStream.readAllBytes()
+        val resourceBytes = resourceStream.use { it.readAllBytes() }
         val resourceHash = digest.digest(resourceBytes).joinToString("") { "%02x".format(it) }
 
         val needsExtraction =
-            !proxyJarPath.exists() || !versionFilePath.exists() || versionFilePath.readText().trim() != resourceHash
+            runCatching { versionFilePath.readText().trim() }.getOrNull() != resourceHash ||
+                !proxyJarMatches(proxyJarPath, resourceHash)
 
         if (needsExtraction) {
             try {
@@ -73,3 +74,16 @@ class ProxyJarManager(private val logging: Logging) {
         return basePath.resolve(PROXY_JAR_NAME)
     }
 }
+/** The version marker alone cannot detect a truncated or replaced cached JAR. */
+internal fun proxyJarMatches(path: Path, expectedHash: String): Boolean = runCatching {
+    val digest = MessageDigest.getInstance("SHA-256")
+    Files.newInputStream(path).use { stream ->
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = stream.read(buffer)
+            if (read < 0) break
+            digest.update(buffer, 0, read)
+        }
+    }
+    digest.digest().joinToString("") { "%02x".format(it) } == expectedHash
+}.getOrDefault(false)

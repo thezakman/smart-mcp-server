@@ -8,6 +8,7 @@ import net.portswigger.mcp.schema.ToolField
 import burp.api.montoya.burpsuite.TaskExecutionEngine.TaskExecutionEngineState.PAUSED
 import burp.api.montoya.burpsuite.TaskExecutionEngine.TaskExecutionEngineState.RUNNING
 import burp.api.montoya.collaborator.InteractionFilter
+import burp.api.montoya.collaborator.CollaboratorClient
 import burp.api.montoya.core.BurpSuiteEdition
 import burp.api.montoya.http.HttpMode
 import burp.api.montoya.http.HttpService
@@ -113,7 +114,11 @@ private fun normalizePrelude(prelude: String): String = prelude
     .replace("\r", "")          // Actual CR → remove
     .replace("\n", "\r\n")      // All LF → proper CRLF
 
-fun Server.registerTools(api: MontoyaApi, config: McpConfig) {
+fun Server.registerTools(
+    api: MontoyaApi,
+    config: McpConfig,
+    collaboratorSession: Lazy<CollaboratorClient> = lazy { api.collaborator().createClient() }
+) {
     ToolAuditLog.configureDetailedLogging { config.detailedLogging }
     val fullCatalog = config.toolProfile == ToolProfile.FULL
     val readOnlyCatalog = config.toolProfile == ToolProfile.READ_ONLY
@@ -295,7 +300,7 @@ fun Server.registerTools(api: MontoyaApi, config: McpConfig) {
             mapper = { Json.encodeToString(it.toSerializableForm()) }
         ) { api.siteMap().issues() }
 
-        val collaboratorClient by lazy { api.collaborator().createClient() }
+        val collaboratorClient by collaboratorSession
 
         if (!readOnlyCatalog) mcpTool<GenerateCollaboratorPayload>(
             "Generates a Burp Collaborator payload URL for out-of-band (OOB) testing. " +
@@ -335,7 +340,7 @@ fun Server.registerTools(api: MontoyaApi, config: McpConfig) {
         mcpTool<GetCollaboratorInteractions>(
             "Polls Burp Collaborator for out-of-band interactions (DNS, HTTP, SMTP). " +
             "Optionally filter by payloadId from generate_collaborator_payload. " +
-            "Returns interaction details plus the originating exchange and Trace ID when correlated.",
+            "Returns interaction details plus the originating exchange and Trace ID when correlated. The MCP client survives server stop/start until extension unload; it does not include other Collaborator clients.",
             behavior = OPEN_WORLD_READ_TOOL
         ) {
             api.logging().logToOutput("MCP polling Collaborator interactions${payloadId?.let { " for payload: $it" } ?: ""}")

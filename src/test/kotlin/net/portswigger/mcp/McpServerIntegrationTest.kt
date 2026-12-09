@@ -99,6 +99,18 @@ class McpServerIntegrationTest {
     }
 
     @Test
+    fun `legacy transport rejects malformed host authority before opening SSE`() {
+        java.net.Socket("127.0.0.1", testPort).use { socket ->
+            socket.soTimeout = 3000
+            socket.getOutputStream().write(
+                "GET /sse HTTP/1.1\r\nHost: localhost:invalid\r\nConnection: close\r\n\r\n".toByteArray()
+            )
+            val status = socket.getInputStream().bufferedReader().readLine()
+            assertTrue(status.contains("403"), status)
+        }
+    }
+
+    @Test
     fun `server should accept connections and list tools`() = runBlocking {
         try {
             client.connectToServer("http://127.0.0.1:${testPort}")

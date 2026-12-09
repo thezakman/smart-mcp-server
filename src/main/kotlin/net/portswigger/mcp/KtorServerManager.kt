@@ -25,25 +25,36 @@ import net.portswigger.mcp.tools.HistoryMetadataIndex
 import net.portswigger.mcp.tools.OutboundRequestGate
 import net.portswigger.mcp.tools.registerHistoryResources
 import net.portswigger.mcp.tools.registerTools
-import java.net.URI
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.Future
 
 class KtorServerManager(private val api: MontoyaApi) : ServerManager {
 
     private var server: EmbeddedServer<*, *>? = null
+    private val collaboratorSession = lazy { api.collaborator().createClient() }
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    @Volatile private var shuttingDown = false
+    private var shutdownTask: Future<*>? = null
+
+    private fun submit(onAccepted: () -> Unit, action: () -> Unit) = synchronized(executor) {
+        check(!shuttingDown) { "MCP server manager has been shut down" }
+        onAccepted()
+        executor.submit(action)
+    }
 
     override fun start(config: McpConfig, callback: (ServerState) -> Unit) {
-        publish(ServerState.Starting, callback)
-
-        executor.submit {
+        submit({ publish(ServerState.Starting, callback) }) {
             try {
+                if (shuttingDown) return@submit
                 server?.stop(1000, 5000)
                 server = null
                 WebSocketSessionStore.closeAll()
 
+                val listenHost = config.host
+                val listenPort = config.port
+                val endpointHosts = LocalMcpRequestPolicy.allowedHosts(listenHost)
                 val mcpServer = Server(
                     serverInfo = Implementation(
                         "burp-suite",
@@ -59,23 +70,23 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 OutboundRequestGate.configure(config.maxConcurrentRequests)
                 val warmupStarted = System.nanoTime()
                 val existingHistory = runCatching { api.proxy().history() }.getOrNull().orEmpty()
+                if (shuttingDown) return@submit
                 val indexedEntries = HistoryMetadataIndex.refresh(existingHistory).size
                 val warmupMillis = (System.nanoTime() - warmupStarted) / 1_000_000
                 api.logging().logToOutput(
                     "Indexed $indexedEntries existing Proxy history entries in ${warmupMillis}ms"
                 )
 
-                mcpServer.registerTools(api, config)
+                mcpServer.registerTools(api, config, collaboratorSession)
                 mcpServer.registerHistoryResources(api, config)
                 RuntimeDiagnostics.updateCatalog(
                     count = mcpServer.tools.size,
                     schemaChars = mcpServer.tools.values.sumOf { Json.encodeToString(it.tool).length }
                 )
 
-                server = embeddedServer(Netty, port = config.port, host = config.host) {
+                server = embeddedServer(Netty, port = listenPort, host = listenHost) {
                     install(CORS) {
-                        allowHost("localhost:${config.port}")
-                        allowHost("127.0.0.1:${config.port}")
+                        endpointHosts.forEach { allowHost("$it:$listenPort") }
 
                         allowMethod(HttpMethod.Get)
                         allowMethod(HttpMethod.Post)
@@ -98,23 +109,23 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                         val referer = call.request.header("Referer")
                         val userAgent = call.request.header("User-Agent")
 
-                        if (origin != null && !isValidOrigin(origin)) {
+                        if (origin != null && !LocalMcpRequestPolicy.validOrigin(origin, listenPort, endpointHosts)) {
                             api.logging().logToOutput("Blocked DNS rebinding attack from origin: $origin")
                             call.respond(HttpStatusCode.Forbidden)
                             return@intercept
                         } else if (isBrowserRequest(userAgent)) {
-                            api.logging().logToOutput("Blocked browser request without Origin header")
+                            api.logging().logToOutput("Blocked browser request")
                             call.respond(HttpStatusCode.Forbidden)
                             return@intercept
                         }
 
-                        if (host != null && !isValidHost(host, config.port)) {
+                        if (host != null && !LocalMcpRequestPolicy.validHost(host, listenPort, endpointHosts)) {
                             api.logging().logToOutput("Blocked DNS rebinding attack from host: $host")
                             call.respond(HttpStatusCode.Forbidden)
                             return@intercept
                         }
 
-                        if (referer != null && !isValidReferer(referer)) {
+                        if (referer != null && !LocalMcpRequestPolicy.validReferer(referer, listenPort, endpointHosts)) {
                             api.logging().logToOutput("Blocked suspicious request from referer: $referer")
                             call.respond(HttpStatusCode.Forbidden)
                             return@intercept
@@ -129,8 +140,8 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                     mcpStreamableHttp(
                         path = "/mcp",
                         enableDnsRebindingProtection = true,
-                        allowedHosts = listOf("localhost:${config.port}", "127.0.0.1:${config.port}"),
-                        allowedOrigins = listOf("http://localhost:${config.port}", "http://127.0.0.1:${config.port}")
+                        allowedHosts = endpointHosts.map { "$it:$listenPort" },
+                        allowedOrigins = endpointHosts.map { "http://$it:$listenPort" }
                     ) {
                         mcpServer
                     }
@@ -143,7 +154,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 // Retain the engine before starting so a partial startup can be cleaned up on failure.
                 server!!.start(wait = false)
 
-                api.logging().logToOutput("Started MCP server on ${config.host}:${config.port}")
+                api.logging().logToOutput("Started MCP server on $listenHost:$listenPort")
                 publish(ServerState.Running, callback)
 
             } catch (e: Exception) {
@@ -164,9 +175,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
     }
 
     override fun stop(callback: (ServerState) -> Unit) {
-        publish(ServerState.Stopping, callback)
-
-        executor.submit {
+        submit({ publish(ServerState.Stopping, callback) }) {
             try {
                 server?.stop(1000, 5000)
                 server = null
@@ -183,33 +192,41 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
     }
 
     override fun shutdown() {
-        server?.stop(1000, 5000)
-        server = null
-        TrafficStore.shutdown()
-        WebSocketSessionStore.closeAll()
-        HistoryMetadataIndex.clear()
-
-        executor.shutdown()
-        executor.awaitTermination(10, TimeUnit.SECONDS)
-        RuntimeDiagnostics.update(ServerState.Stopped)
+        val task = synchronized(executor) {
+            shutdownTask ?: run {
+                shuttingDown = true
+                executor.submit {
+                    try {
+                        server?.stop(1000, 5000)
+                    } finally {
+                        server = null
+                        try {
+                            TrafficStore.shutdown()
+                        } finally {
+                            WebSocketSessionStore.closeAll()
+                            HistoryMetadataIndex.clear()
+                        }
+                    }
+                    RuntimeDiagnostics.update(ServerState.Stopped)
+                }.also {
+                    shutdownTask = it
+                    executor.shutdown()
+                }
+            }
+        }
+        // Shutdown is ordered after accepted start/stop tasks, so startup cannot revive
+        // an unloaded extension. A timeout does not cancel the queued cleanup.
+        try {
+            task.get(10, TimeUnit.SECONDS)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw error
+        }
     }
 
     private fun publish(state: ServerState, callback: (ServerState) -> Unit) {
         RuntimeDiagnostics.update(state)
         callback(state)
-    }
-
-    private fun isValidOrigin(origin: String): Boolean {
-        try {
-            val url = URI(origin).toURL()
-            val hostname = url.host.lowercase()
-
-            val allowedHosts = setOf("localhost", "127.0.0.1")
-
-            return hostname in allowedHosts
-        } catch (_: Exception) {
-            return false
-        }
     }
 
     private fun isBrowserRequest(userAgent: String?): Boolean {
@@ -223,37 +240,4 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
         return browserIndicators.any { userAgentLower.contains(it) }
     }
 
-    private fun isValidHost(host: String, expectedPort: Int): Boolean {
-        try {
-            val parts = host.split(":")
-            val hostname = parts[0].lowercase()
-            val port = if (parts.size > 1) parts[1].toIntOrNull() else null
-
-            val allowedHosts = setOf("localhost", "127.0.0.1")
-            if (hostname !in allowedHosts) {
-                return false
-            }
-
-            if (port != null && port != expectedPort) {
-                return false
-            }
-
-            return true
-        } catch (_: Exception) {
-            return false
-        }
-    }
-
-    private fun isValidReferer(referer: String): Boolean {
-        try {
-            val url = URI(referer).toURL()
-            val hostname = url.host.lowercase()
-
-            val allowedHosts = setOf("localhost", "127.0.0.1")
-            return hostname in allowedHosts
-
-        } catch (_: Exception) {
-            return false
-        }
-    }
 }

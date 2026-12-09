@@ -35,6 +35,64 @@ class WebSocketSessionStoreTest {
         every { registration.deregister() } just runs
     }
 
+    @Test
+    fun `closing detaches handler before external callbacks and is reentrant`() {
+        val session = WebSocketSessionStore.add(socket, "ws://example.invalid/socket", "example.invalid", 80, false)
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val callbackCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        every { socket.close() } answers { WebSocketSessionStore.close(session.id); Unit }
+        every { registration.deregister() } answers {
+            callbackCompleted.set(worker.submit<Boolean> {
+                !WebSocketSessionStore.metadata(session.id).open
+            }.get(1, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        try {
+            WebSocketSessionStore.close(session.id)
+            assertTrue(callbackCompleted.get(), "deregistration callback must not block on the store lock")
+            verify(exactly = 1) { socket.close() }
+            verify(exactly = 1) { registration.deregister() }
+        } finally {
+            every { registration.deregister() } just runs
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `eviction deregisters outside the store lock`() {
+        repeat(32) {
+            WebSocketSessionStore.add(socket, "ws://example.invalid/socket", "example.invalid", 80, false)
+            handler.captured.onClose()
+        }
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val callbackCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        every { registration.deregister() } answers {
+            callbackCompleted.set(worker.submit<Boolean> {
+                WebSocketSessionStore.list().size == 32
+            }.get(1, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        try {
+            WebSocketSessionStore.add(socket, "ws://example.invalid/new", "example.invalid", 80, false)
+            assertTrue(callbackCompleted.get(), "eviction callback must not block on the store lock")
+        } finally {
+            every { registration.deregister() } just runs
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `close during handler registration deregisters the late handler`() {
+        every { socket.registerMessageHandler(any()) } answers {
+            WebSocketSessionStore.close(WebSocketSessionStore.list().single().id)
+            registration
+        }
+        val session = WebSocketSessionStore.add(socket, "ws://example.invalid/socket", "example.invalid", 80, false)
+        assertFalse(session.open)
+        verify(exactly = 1) { registration.deregister() }
+        WebSocketSessionStore.close(session.id)
+        verify(exactly = 1) { socket.close() }
+        verify(exactly = 1) { registration.deregister() }
+    }
+
     @AfterEach
     fun cleanup() = WebSocketSessionStore.closeAll()
 

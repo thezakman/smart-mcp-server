@@ -66,13 +66,14 @@ internal object CollaboratorCorrelationStore {
     fun correlate(
         requestedPayloadId: String?, interactionId: String, serializedInteraction: String, customData: String?
     ): CollaboratorCorrelation? {
-        requestedPayloadId?.let { records[it]?.let { record -> return record } }
+        if (requestedPayloadId != null) return records[requestedPayloadId]
         records[interactionId]?.let { return it }
-        return records.values.firstOrNull { record ->
-            interactionId.contains(record.payloadId, ignoreCase = true) ||
-                serializedInteraction.contains(record.payload, ignoreCase = true) ||
-                (!customData.isNullOrBlank() && customData == record.customData)
+        val payloadMatches = records.values.filter { record ->
+            serializedInteraction.contains(record.payload, ignoreCase = true)
         }
+        if (payloadMatches.isNotEmpty()) return payloadMatches.singleOrNull()
+        if (customData.isNullOrBlank()) return null
+        return records.values.filter { customData == it.customData }.singleOrNull()
     }
 
     fun correlatedInteraction(
@@ -101,4 +102,5 @@ private val TRACE_HEADER = Regex(
 )
 
 internal fun extractTraceId(rawRequest: String): String? =
-    TRACE_HEADER.find(rawRequest)?.groupValues?.getOrNull(1)?.trim()?.take(1024)
+    TRACE_HEADER.find(rawRequest.substringBefore("\r\n\r\n").substringBefore("\n\n"))
+        ?.groupValues?.getOrNull(1)?.trim()?.take(1024)
