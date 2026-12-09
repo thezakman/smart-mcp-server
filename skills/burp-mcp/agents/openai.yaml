@@ -1,0 +1,4 @@
+interface:
+  display_name: "Burp MCP"
+  short_description: "Inspect Burp traffic and prepare traceable evidence"
+  default_prompt: "Use $burp-mcp to inspect the relevant Burp traffic and report traceable evidence without unnecessary target requests."
