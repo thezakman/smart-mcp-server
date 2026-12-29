@@ -5,8 +5,17 @@ import burp.api.montoya.proxy.ProxyHttpRequestResponse
 import java.util.regex.Pattern
 import java.util.regex.PatternSyntaxException
 
-/** Limits regex work on captured data without creating workers that can outlive a request. */
-internal class HistoryRegex(expression: String, private val maxReads: Long = 10_000_000) {
+private const val MAX_REGEX_FIELD_CHARS = 32_000_000
+
+/**
+ * Limits regex work on captured data without creating workers that can outlive a request.
+ * Elapsed time is the effective limit. It covers ordinary projects and still stops catastrophic backtracking.
+ */
+internal class HistoryRegex(
+    expression: String,
+    private val maxReads: Long = 5_000_000_000,
+    private val maxNanos: Long = 15_000_000_000
+) {
     private val pattern: Pattern
     private var reads = 0L
     private var startedAt: Long? = null
@@ -19,8 +28,8 @@ internal class HistoryRegex(expression: String, private val maxReads: Long = 10_
     }
 
     fun contains(text: String): Boolean {
-        require(text.length <= 1_000_000) {
-            "A history field exceeds the regex search limit of 1000000 characters; narrow the history filters"
+        require(text.length <= MAX_REGEX_FIELD_CHARS) {
+            "A history field exceeds the regex search limit of $MAX_REGEX_FIELD_CHARS characters; narrow the history filters"
         }
         if (startedAt == null) startedAt = System.nanoTime()
         checkBudget()
@@ -30,7 +39,7 @@ internal class HistoryRegex(expression: String, private val maxReads: Long = 10_
     }
 
     private fun checkBudget() {
-        check(reads <= maxReads && System.nanoTime() - startedAt!! < 2_000_000_000L &&
+        check(reads <= maxReads && System.nanoTime() - startedAt!! < maxNanos &&
             !Thread.currentThread().isInterrupted) {
             "History regex search budget exceeded; narrow the filters or simplify the expression"
         }

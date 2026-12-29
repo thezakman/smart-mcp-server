@@ -39,9 +39,10 @@ internal fun Server.registerFilteredHistoryTools(
         val selectedColors = parseHistoryColors(colors)
         val matcher = HistoryRegex(regex)
         requireAccess(DataAccessType.HTTP_HISTORY)
-        val items = filterHttpHistory(api,
-            selectHistory(api.proxy().history(), selectedColors, highlightedOnly, includeStatic), inScopeOnly, matcher)
-            .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }
+        val items = withRegexPermit(matcher) {
+            filterHttpHistory(api, selectHistory(api.proxy().history(), selectedColors, highlightedOnly, includeStatic)
+                .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }, inScopeOnly, matcher)
+        }
         capturedHistoryTextPage(items, count, offset) { filteredHttpItem(it, redactSecrets, compact) }
     }
 
@@ -70,7 +71,7 @@ internal fun Server.registerFilteredHistoryTools(
         validateHistoryPage(count, offset, 100)
         val matcher = HistoryRegex(regex)
         requireAccess(DataAccessType.WEBSOCKET_HISTORY)
-        val items = selectWebSocketHistory(api, inScopeOnly, matcher)
+        val items = withRegexPermit(matcher) { selectWebSocketHistory(api, inScopeOnly, matcher) }
         capturedHistoryTextPage(items, count, offset) { filteredWebSocketItem(it, redactSecrets, compact) }
     }
 

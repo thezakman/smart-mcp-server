@@ -160,7 +160,8 @@ class McpServerIntegrationTest {
                 tools.single { it.name == "search_http_history" }.annotations?.readOnlyHint,
                 "Read-only hints should remain available to MCP clients"
             )
-            verify(atLeast = 1) { api.proxy().history() }
+            // Startup must not scan the project; history is read only when a tool needs it.
+            verify(exactly = 0) { api.proxy() }
             
             val pingResult = client.ping()
             assertNotNull(pingResult, "Ping should return a result")

@@ -35,9 +35,10 @@ internal fun Server.registerHistoryTriageTools(api: MontoyaApi, config: McpConfi
         val selectedColors = parseHistoryColors(colors)
         val matcher = regex?.let { HistoryRegex(it) }
         requireAccess()
-        val items = filterHttpHistory(api,
-            selectHistory(api.proxy().history(), selectedColors, highlightedOnly, includeStatic), inScopeOnly, matcher)
-            .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }
+        val items = withRegexPermit(matcher) {
+            filterHttpHistory(api, selectHistory(api.proxy().history(), selectedColors, highlightedOnly, includeStatic)
+                .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }, inScopeOnly, matcher)
+        }
         historyPage(items, count, offset) { historySummary(it) }.toString()
     }
 
@@ -57,9 +58,10 @@ internal fun Server.registerHistoryTriageTools(api: MontoyaApi, config: McpConfi
         val selectedColors = parseHistoryColors(colors)
         val matcher = regex?.let { HistoryRegex(it) }
         requireAccess()
-        val items = filterHttpHistory(api,
-            selectHistory(api.proxy().history(), selectedColors, false, includeStatic), inScopeOnly, matcher)
-            .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }
+        val items = withRegexPermit(matcher) {
+            filterHttpHistory(api, selectHistory(api.proxy().history(), selectedColors, false, includeStatic)
+                .filter { snapshotMaxId == null || it.id() <= snapshotMaxId }, inScopeOnly, matcher)
+        }
         historyPage(items, count, offset) { historyDetails(it, 0, maxMessageChars, redactSecrets, compact) }.toString()
     }
 

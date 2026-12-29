@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.15.0</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.15.1</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.15.0` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.15.1` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -286,7 +286,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.15.0 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.15.1 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -615,8 +615,10 @@ rewriting. `build`, `shadowJar` and the compatible `embedProxyJar` entry point a
 - Repeater editor observations and title associations are memory-only, bounded to 1,000 entries per index and cleared
   when the extension unloads. They contain the observed request/response needed by `get_repeater_tab_history`.
 - MCP-managed WebSocket sessions are memory-only and are closed when the MCP stops or the extension unloads.
-- Structured history searches reuse an incremental metadata index and allow at most two simultaneous heavy searches;
+- Structured history searches read only the metadata their filters need and allow at most two simultaneous heavy searches;
   additional calls receive a structured retryable `BUSY` error instead of consuming an unbounded worker queue.
+- Regex history searches run for at most 15 seconds and accept fields up to 32 million characters. Exceeding either
+  limit returns an explicit error, never a partial match list. They share the same two search slots.
 
 ### Current limitations
 

@@ -20,23 +20,16 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.time.Duration
 
 class SmartHistoryToolsTest {
-    private fun indexed(id: Int, latency: Long = 0, responseBytes: Int = 0) = IndexedHttpHistory(
-        id = id,
-        item = mockk(relaxed = true),
-        color = HighlightColor.NONE,
-        url = "https://example.com/$id",
-        host = "example.com",
-        path = "/$id",
-        method = "GET",
-        statusCode = 200,
-        mimeType = "JSON",
-        hasResponse = true,
-        hasParameters = false,
-        responseBytes = responseBytes,
-        responseStartMillis = latency
-    )
+    private fun indexed(id: Int, latency: Long = 0, responseBytes: Int = 0): IndexedHttpHistory {
+        val item = mockk<ProxyHttpRequestResponse>(relaxed = true)
+        every { item.id() } returns id
+        every { item.response().toByteArray().length() } returns responseBytes
+        every { item.timingData().timeBetweenRequestSentAndStartOfResponse() } returns Duration.ofMillis(latency)
+        return IndexedHttpHistory(item)
+    }
 
     @Test
     fun `keyset boundary remains stable when earlier entries disappear`() {
@@ -66,8 +59,9 @@ class SmartHistoryToolsTest {
         every { item.response() } returns response
         every { item.annotations().highlightColor() } returns HighlightColor.NONE
 
-        HistoryMetadataIndex.clear()
-        HistoryMetadataIndex.refresh(listOf(item))
+        IndexedHttpHistory(item)
+        verify(exactly = 0) { item.finalRequest() }
+        verify(exactly = 0) { item.response() }
         verify(exactly = 0) { request.headers() }
         verify(exactly = 0) { request.parameters() }
         verify(exactly = 0) { response.toByteArray() }
@@ -85,9 +79,8 @@ class SmartHistoryToolsTest {
         every { item.response() } returnsMany listOf(original, replacement)
         every { original.statusCode() } returns 200
         every { replacement.statusCode() } returns 404
-        HistoryMetadataIndex.clear()
-        assertEquals(200, HistoryMetadataIndex.refresh(listOf(item)).single().statusCode)
-        assertEquals(404, HistoryMetadataIndex.refresh(listOf(item)).single().statusCode)
+        assertEquals(200, IndexedHttpHistory(item).statusCode)
+        assertEquals(404, IndexedHttpHistory(item).statusCode)
     }
 
     @Test
@@ -112,6 +105,21 @@ class SmartHistoryToolsTest {
         assertTrue(matchesJsonContent(item, "invoice", null))
         assertTrue(matchesJsonContent(item, "[].invoice", "true"))
         verify(exactly = 0) { item.response() }
+    }
+
+    @Test
+    fun `JSON content search survives captured bodies nested too deeply to parse`() {
+        val request = mockk<HttpRequest>()
+        val item = mockk<ProxyHttpRequestResponse>()
+        val depth = 100_000
+        every { request.bodyToString() } returns "[".repeat(depth) + "{\"token\":\"needle\"}" + "]".repeat(depth)
+        every { item.finalRequest() } returns request
+        every { item.response() } returns null
+
+        assertTrue(matchesJsonContent(item, null, "needle"))
+        assertTrue(matchesJsonContent(item, "token", "needle"))
+        assertFalse(matchesJsonContent(item, null, "absent"))
+        assertFalse(matchesJsonContent(item, "missing", null))
     }
 
     @Test

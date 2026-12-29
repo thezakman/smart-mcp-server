@@ -7,7 +7,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.put
 import net.portswigger.mcp.config.McpConfig
-import net.portswigger.mcp.tools.HistoryMetadataIndex
 import net.portswigger.mcp.tools.OutboundRequestGate
 import net.portswigger.mcp.tools.CollaboratorCorrelationStore
 import net.portswigger.mcp.tools.ToolAuditLog
@@ -60,7 +59,6 @@ object RuntimeDiagnostics {
         put("maxConcurrentRequests", config.maxConcurrentRequests)
         put("toolCount", toolCount)
         put("toolSchemaChars", toolSchemaChars)
-        put("historyIndex", HistoryMetadataIndex.metrics())
         put("outboundRequests", OutboundRequestGate.metrics())
         put("webSocketSessions", WebSocketSessionStore.metrics())
         put("collaboratorCorrelations", CollaboratorCorrelationStore.metrics())

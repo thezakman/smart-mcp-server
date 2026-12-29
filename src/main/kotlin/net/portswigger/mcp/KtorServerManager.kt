@@ -21,7 +21,7 @@ import net.portswigger.mcp.config.McpConfig
 import net.portswigger.mcp.tools.SERVER_INSTRUCTIONS
 import net.portswigger.mcp.tools.TrafficStore
 import net.portswigger.mcp.tools.WebSocketSessionStore
-import net.portswigger.mcp.tools.HistoryMetadataIndex
+import net.portswigger.mcp.tools.RankedHistorySnapshots
 import net.portswigger.mcp.tools.OutboundRequestGate
 import net.portswigger.mcp.tools.registerHistoryResources
 import net.portswigger.mcp.tools.registerTools
@@ -68,15 +68,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 )
 
                 OutboundRequestGate.configure(config.maxConcurrentRequests)
-                val warmupStarted = System.nanoTime()
-                val existingHistory = runCatching { api.proxy().history() }.getOrNull().orEmpty()
                 if (shuttingDown) return@submit
-                val indexedEntries = HistoryMetadataIndex.refresh(existingHistory).size
-                val warmupMillis = (System.nanoTime() - warmupStarted) / 1_000_000
-                api.logging().logToOutput(
-                    "Indexed $indexedEntries existing Proxy history entries in ${warmupMillis}ms"
-                )
-
                 mcpServer.registerTools(api, config, collaboratorSession)
                 mcpServer.registerHistoryResources(api, config)
                 RuntimeDiagnostics.updateCatalog(
@@ -167,7 +159,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 }
                 TrafficStore.shutdown()
                 WebSocketSessionStore.closeAll()
-                HistoryMetadataIndex.clear()
+                RankedHistorySnapshots.clear()
                 api.logging().logToError(e)
                 publish(ServerState.Failed(e), callback)
             }
@@ -181,7 +173,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 server = null
                 TrafficStore.shutdown()
                 WebSocketSessionStore.closeAll()
-                HistoryMetadataIndex.clear()
+                RankedHistorySnapshots.clear()
                 api.logging().logToOutput("Stopped MCP server")
                 publish(ServerState.Stopped, callback)
             } catch (e: Exception) {
@@ -204,7 +196,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                             TrafficStore.shutdown()
                         } finally {
                             WebSocketSessionStore.closeAll()
-                            HistoryMetadataIndex.clear()
+                            RankedHistorySnapshots.clear()
                         }
                     }
                     RuntimeDiagnostics.update(ServerState.Stopped)

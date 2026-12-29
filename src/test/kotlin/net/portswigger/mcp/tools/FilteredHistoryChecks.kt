@@ -44,7 +44,9 @@ object FilteredHistoryChecks {
             check(HistoryRegex("(?i)hello").contains("HELLO"))
             check(runCatching { HistoryRegex("[") }.exceptionOrNull() is IllegalArgumentException)
             check(runCatching { HistoryRegex("x".repeat(1025)) }.isFailure)
-            check(runCatching { HistoryRegex("x").contains("x".repeat(1_000_001)) }.isFailure)
+            val bundle = "y".repeat(2_000_000) + "needle"
+            check(HistoryRegex("(?i)(absent|NEEDLE)").contains(bundle)) { "Large script responses must stay searchable" }
+            check(runCatching { HistoryRegex("x").contains("x".repeat(32_000_001)) }.isFailure)
         }
         scenario("regex character budget bounds backtracking and spans multiple fields") {
             val error = runCatching { HistoryRegex("(a+)+$", 1000).contains("a".repeat(100) + "!") }.exceptionOrNull()
@@ -52,6 +54,17 @@ object FilteredHistoryChecks {
             val matcher = HistoryRegex("z", 10)
             check(!matcher.contains("aaaaaa"))
             check(runCatching { matcher.contains("aaaaaa") }.isFailure)
+        }
+        scenario("default budget covers a realistic project and time still stops runaway expressions") {
+            val body = "The quick brown fox jumps over the lazy dog. ".repeat(1_000)
+            val realistic = HistoryRegex("(?i)(api[_-]?key|client_secret)")
+            repeat(1_000) { check(!realistic.contains(body)) }
+            val started = System.nanoTime()
+            val runaway = runCatching {
+                HistoryRegex("a*a*a*a*a*b", maxNanos = 200_000_000).contains("a".repeat(5_000))
+            }.exceptionOrNull()
+            check(runaway is IllegalStateException && "budget exceeded" in runaway.message.orEmpty())
+            check(System.nanoTime() - started < 5_000_000_000) { "Runaway expression was not stopped promptly" }
         }
         scenario("ported tool schemas keep defaults optional") {
             check(GetProxyHttpHistoryRegex::class.asInputSchema().required == listOf("regex"))

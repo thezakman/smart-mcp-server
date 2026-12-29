@@ -586,6 +586,8 @@ private fun jsonKeys(body: String): Set<String> = try {
     result
 } catch (_: Exception) {
     emptySet()
+} catch (_: StackOverflowError) {
+    emptySet() // Hostile nesting must not abort the status, header and hash comparison.
 }
 
 private fun proxyRequestById(api: MontoyaApi, id: Int): HttpRequest {

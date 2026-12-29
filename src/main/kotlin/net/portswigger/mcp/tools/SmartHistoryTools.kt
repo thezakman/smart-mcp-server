@@ -77,7 +77,7 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
                     "Ranked history cursor uses an earlier format; restart the search without a cursor"
                 }
                 val order = RankedHistorySnapshots.get(token, queryHash)
-                val current = HistoryMetadataIndex.refresh(api.proxy().history()).asSequence()
+                val current = api.proxy().history().asSequence().map(::IndexedHttpHistory)
                     .filter { !inScopeOnly || api.scope().isInScope(it.url) }
                     .associateBy { it.id }
                 return@withHistorySearchPermit buildBudgetedSearchPage(
@@ -92,11 +92,7 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
                     orderToken = token
                 ) { entry -> historySummary(entry.item, selectedFields, omitNulls) }
             }
-            var sequence = HistoryMetadataIndex.refresh(
-                api.proxy().history(), measureParameters = hasParameters != null,
-                measureResponseSize = normalizedSort == "LARGEST_RESPONSE",
-                measureTiming = normalizedSort == "SLOWEST"
-            ).asSequence().filter { entry ->
+            var sequence = api.proxy().history().asSequence().map(::IndexedHttpHistory).filter { entry ->
                 (selectedColors.isEmpty() || entry.color in selectedColors) &&
                     (!highlightedOnly || entry.color != HighlightColor.NONE) &&
                     (includeStatic || !isStaticHistoryUrl(entry.url)) &&
@@ -405,9 +401,16 @@ internal fun matchesJsonContent(
     item: ProxyHttpRequestResponse, requiredKey: String?, requiredContent: String?
 ): Boolean {
     fun matches(raw: String?): Boolean {
-        val root = raw?.let { safeSmart { Json.parseToJsonElement(it) } } ?: return false
-        return (requiredKey.isNullOrBlank() || hasJsonPath(root, requiredKey)) &&
-            (requiredContent.isNullOrBlank() || root.toString().contains(requiredContent, ignoreCase = true))
+        if (raw == null) return false
+        return try {
+            val root = safeSmart { Json.parseToJsonElement(raw) } ?: return false
+            (requiredKey.isNullOrBlank() || hasJsonPath(root, requiredKey)) &&
+                (requiredContent.isNullOrBlank() || root.toString().contains(requiredContent, ignoreCase = true))
+        } catch (_: StackOverflowError) {
+            // Captured JSON can be nested too deeply to parse. Its text is still searchable, without the full key path.
+            (requiredKey.isNullOrBlank() || raw.contains("\"${requiredKey.substringAfterLast('.')}\"", ignoreCase = true)) &&
+                (requiredContent.isNullOrBlank() || raw.contains(requiredContent, ignoreCase = true))
+        }
     }
     return matches(safeSmart { item.finalRequest().bodyToString() }) ||
         matches(safeSmart { item.response()?.bodyToString() })

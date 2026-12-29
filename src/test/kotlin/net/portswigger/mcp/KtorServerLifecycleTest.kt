@@ -17,10 +17,10 @@ class KtorServerLifecycleTest {
         every { config.maxConcurrentRequests } returns 2
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        every { api.proxy().history() } answers {
+        every { config.host } answers {
             entered.countDown()
             check(release.await(5, TimeUnit.SECONDS))
-            emptyList()
+            "127.0.0.1"
         }
         val manager = KtorServerManager(api)
         val worker = Executors.newSingleThreadExecutor()
