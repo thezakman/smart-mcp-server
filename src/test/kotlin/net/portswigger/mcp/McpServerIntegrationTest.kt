@@ -7,6 +7,8 @@ import burp.api.montoya.core.Registration
 import burp.api.montoya.core.ByteArray as MontoyaByteArray
 import burp.api.montoya.http.HttpService
 import burp.api.montoya.http.message.requests.HttpRequest as MontoyaHttpRequest
+import burp.api.montoya.http.message.responses.HttpResponse as MontoyaHttpResponse
+import burp.api.montoya.proxy.ProxyHttpRequestResponse
 import burp.api.montoya.websocket.WebSockets
 import burp.api.montoya.websocket.extension.ExtensionWebSocket
 import burp.api.montoya.websocket.extension.ExtensionWebSocketCreation
@@ -30,20 +32,17 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInfo
-import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.util.Optional
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
 
 class McpServerIntegrationTest {
     private val client = TestSseMcpClient()
     private val api = mockk<MontoyaApi>(relaxed = true)
     private val serverManager = KtorServerManager(api)
-    private val testPort = findAvailablePort()
+    private val testPort = TestPorts.available()
     private val persistedObject = mockk<PersistedObject>()
 
     init {
@@ -71,20 +70,7 @@ class McpServerIntegrationTest {
         if (testInfo.testMethod.get().name == "full profile exposes standalone evidence guide") {
             every { persistedObject.getString("_toolProfile") } returns "FULL"
         }
-        val started = CompletableFuture<Unit>()
-        serverManager.start(config) { state ->
-            when (state) {
-                ServerState.Running -> started.complete(Unit)
-                is ServerState.Failed -> started.completeExceptionally(state.exception)
-                else -> Unit
-            }
-        }
-        // Preserve startup failures and synchronize with the server thread, without polling.
-        started.get(5, TimeUnit.SECONDS)
-    }
-
-    private fun findAvailablePort(): Int {
-        return ServerSocket(0).use { it.localPort }
+        serverManager.startAndAwait(config)
     }
 
     @AfterEach
@@ -181,6 +167,46 @@ class McpServerIntegrationTest {
         } catch (e: Exception) {
             fail("Connection failed: ${e.message}")
         }
+    }
+
+    @Test
+    fun `ranked history continues through MCP when the underlying rank changes`() = runBlocking {
+        every { persistedObject.getBoolean("requireDataAccessApproval") } returns false
+        fun row(id: Int, size: Int?): ProxyHttpRequestResponse {
+            val request = mockk<MontoyaHttpRequest>(relaxed = true)
+            every { request.url() } returns "https://example.invalid/fixture/$id"
+            val response = size?.let { length ->
+                val bytes = mockk<MontoyaByteArray>()
+                every { bytes.length() } returns length
+                mockk<MontoyaHttpResponse>(relaxed = true).also {
+                    every { it.toByteArray() } returns bytes
+                }
+            }
+            return mockk<ProxyHttpRequestResponse>(relaxed = true).also {
+                every { it.id() } returns id
+                every { it.finalRequest() } returns request
+                every { it.response() } returns response
+            }
+        }
+        val largest = row(6, 300)
+        val laterOutOfScope = row(3, 50)
+        every { api.scope().isInScope(any()) } returns true
+        every { api.proxy().history() } returns listOf(largest, row(5, 200), row(4, null), laterOutOfScope)
+        client.connectToServer("http://127.0.0.1:$testPort")
+        val args = mapOf("sort" to "LARGEST_RESPONSE", "fields" to listOf("id"), "count" to 2, "inScopeOnly" to true)
+        suspend fun search(params: Map<String, Any>): JsonObject {
+            val result = checkNotNull(client.callTool("search_http_history", params))
+            assertFalse(result.isError == true, result.toString())
+            return Json.parseToJsonElement((result.content.single() as TextContent).text).jsonObject
+        }
+        fun ids(page: JsonObject) = page.getValue("items").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int }
+        val first = search(args)
+        assertEquals(listOf(6, 5), ids(first))
+        every { api.scope().isInScope("https://example.invalid/fixture/3") } returns false
+        every { api.proxy().history() } returns listOf(largest, row(5, 150), row(4, 250), row(7, 100), laterOutOfScope)
+        val next = search(args + ("cursor" to first.getValue("nextCursor").jsonPrimitive.content))
+        assertEquals(listOf(4), ids(next))
+        assertEquals(JsonNull, next["nextCursor"])
     }
 
     @Test

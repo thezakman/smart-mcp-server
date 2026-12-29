@@ -52,6 +52,8 @@ application {
 tasks {
     test {
         useJUnitPlatform()
+        // Each fork is a separate JVM with its own server ports, so test classes do not share global stores.
+        maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
         systemProperty("file.encoding", "UTF-8")
 
         testLogging {

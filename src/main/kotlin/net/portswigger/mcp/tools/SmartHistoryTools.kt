@@ -33,6 +33,8 @@ private val HISTORY_FIELDS = setOf(
     "responseStartMillis"
 )
 private val EXCHANGE_PARTS = setOf("SUMMARY", "REQUEST", "RESPONSE", "NOTES")
+private val RANKED_SORTS = setOf("SLOWEST", "LARGEST_RESPONSE")
+private val HISTORY_SORTS = setOf("NEWEST", "OLDEST") + RANKED_SORTS
 
 internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig) {
     fun requireAccess() {
@@ -67,7 +69,34 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
             val normalizedMimeTypes = mimeTypes.map { it.uppercase(Locale.ROOT) }.toSet()
             requireAccess()
 
-            var sequence = HistoryMetadataIndex.refresh(api.proxy().history()).asSequence().filter { entry ->
+            val normalizedSort = sort.uppercase(Locale.ROOT)
+            require(normalizedSort in HISTORY_SORTS) { "sort must be NEWEST, OLDEST, SLOWEST or LARGEST_RESPONSE" }
+            val selectedFields = fields.toSet()
+            if (normalizedSort in RANKED_SORTS && pageCursor?.lastId != null) {
+                val token = requireNotNull(pageCursor.orderToken) {
+                    "Ranked history cursor uses an earlier format; restart the search without a cursor"
+                }
+                val order = RankedHistorySnapshots.get(token, queryHash)
+                val current = HistoryMetadataIndex.refresh(api.proxy().history()).asSequence()
+                    .filter { !inScopeOnly || api.scope().isInScope(it.url) }
+                    .associateBy { it.id }
+                return@withHistorySearchPermit buildBudgetedSearchPage(
+                    total = order.count { it in current },
+                    offset = requestedOffset,
+                    snapshotMaxId = pageCursor.snapshotMaxId,
+                    remaining = rankedPageEntries(order, current, pageCursor.lastId).iterator(),
+                    count = count,
+                    maxOutputChars = maxOutputChars,
+                    sort = normalizedSort,
+                    queryHash = queryHash,
+                    orderToken = token
+                ) { entry -> historySummary(entry.item, selectedFields, omitNulls) }
+            }
+            var sequence = HistoryMetadataIndex.refresh(
+                api.proxy().history(), measureParameters = hasParameters != null,
+                measureResponseSize = normalizedSort == "LARGEST_RESPONSE",
+                measureTiming = normalizedSort == "SLOWEST"
+            ).asSequence().filter { entry ->
                 (selectedColors.isEmpty() || entry.color in selectedColors) &&
                     (!highlightedOnly || entry.color != HighlightColor.NONE) &&
                     (includeStatic || !isStaticHistoryUrl(entry.url)) &&
@@ -78,9 +107,7 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
                     (normalizedMimeTypes.isEmpty() || entry.mimeType in normalizedMimeTypes) &&
                     (hasResponse == null || entry.hasResponse == hasResponse) &&
                     (hasParameters == null || entry.hasParameters == hasParameters) &&
-                    (headerName.isNullOrBlank() || entry.headerNames.any { it.equals(headerName, ignoreCase = true) }) &&
-                    (headerValueContains.isNullOrBlank() || entry.headerValues.contains(headerValueContains, ignoreCase = true)) &&
-                    (traceId.isNullOrBlank() || entry.traceIds.any { it.contains(traceId, ignoreCase = true) })
+                    matchesHistoryHeaders(entry.item, headerName, headerValueContains, traceId)
             }
 
             if (inScopeOnly) sequence = sequence.filter { api.scope().isInScope(it.url) }
@@ -94,7 +121,6 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
             if (!jsonKey.isNullOrBlank() || !jsonContains.isNullOrBlank()) {
                 snapshot = snapshot.filter { matchesJsonContent(it.item, jsonKey, jsonContains) }
             }
-            val normalizedSort = sort.uppercase(Locale.ROOT)
             snapshot = when (normalizedSort) {
                 "NEWEST" -> snapshot.sortedByDescending { it.id }
                 "OLDEST" -> snapshot.sortedBy { it.id }
@@ -110,7 +136,9 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
             val pageSequence = pageCursor?.lastId?.let { lastId ->
                 snapshot.asSequence().filter { isAfterHistoryCursor(it, lastId, pageCursor.lastMetric, normalizedSort) }
             } ?: snapshot.asSequence().drop(requestedOffset)
-            val selectedFields = fields.toSet()
+            val orderToken = if (normalizedSort in RANKED_SORTS && snapshot.isNotEmpty()) {
+                RankedHistorySnapshots.remember(snapshot, queryHash)
+            } else null
             buildBudgetedSearchPage(
                 total = snapshot.size,
                 offset = requestedOffset,
@@ -119,7 +147,8 @@ internal fun Server.registerSmartHistoryTools(api: MontoyaApi, config: McpConfig
                 count = count,
                 maxOutputChars = maxOutputChars,
                 sort = normalizedSort,
-                queryHash = queryHash
+                queryHash = queryHash,
+                orderToken = orderToken
             ) { entry -> historySummary(entry.item, selectedFields, omitNulls) }
         }
     }
@@ -238,7 +267,8 @@ private data class HistoryPageCursor(
     val lastId: Int? = null,
     val lastMetric: Long? = null,
     val sort: String? = null,
-    val queryHash: String? = null
+    val queryHash: String? = null,
+    val orderToken: String? = null
 )
 
 internal fun encodeHistoryCursor(snapshotMaxId: Int?, offset: Int): String {
@@ -253,13 +283,16 @@ private fun decodeHistoryCursor(encoded: String): HistoryPageCursor {
         throw IllegalArgumentException("Invalid history cursor")
     }
     val parts = raw.split(':')
-    if (parts.size == 7 && parts[0] == "v2") {
+    if (parts.size == 7 && (parts[0] == "v2" || parts[0] == "v3")) {
         val snapshot = parts[1].toIntOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
         val offset = parts[2].toIntOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
         val lastId = parts[3].toIntOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
-        val metric = parts[4].toLongOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
+        val orderToken = parts[4].takeIf { parts[0] == "v3" }
+        val metric = if (orderToken == null) {
+            parts[4].toLongOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
+        } else null
         require(snapshot >= -1 && offset >= 0) { "Invalid history cursor" }
-        return HistoryPageCursor(snapshot.takeIf { it >= 0 }, offset, lastId, metric, parts[5], parts[6])
+        return HistoryPageCursor(snapshot.takeIf { it >= 0 }, offset, lastId, metric, parts[5], parts[6], orderToken)
     }
     require(parts.size == 3 && parts[0] == "v1") { "Invalid history cursor" }
     val snapshot = parts[1].toIntOrNull() ?: throw IllegalArgumentException("Invalid history cursor")
@@ -269,9 +302,13 @@ private fun decodeHistoryCursor(encoded: String): HistoryPageCursor {
 }
 
 private fun encodeStableHistoryCursor(
-    snapshotMaxId: Int?, offset: Int, last: IndexedHttpHistory, sort: String, queryHash: String
+    snapshotMaxId: Int?, offset: Int, last: IndexedHttpHistory, sort: String, queryHash: String, orderToken: String?
 ): String {
-    val raw = "v2:${snapshotMaxId ?: -1}:$offset:${last.id}:${historySortMetric(last, sort)}:$sort:$queryHash"
+    val raw = if (orderToken == null) {
+        "v2:${snapshotMaxId ?: -1}:$offset:${last.id}:${historySortMetric(last, sort)}:$sort:$queryHash"
+    } else {
+        "v3:${snapshotMaxId ?: -1}:$offset:${last.id}:$orderToken:$sort:$queryHash"
+    }
     return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray(StandardCharsets.UTF_8))
 }
 
@@ -284,6 +321,7 @@ internal fun buildBudgetedSearchPage(
     maxOutputChars: Int,
     sort: String,
     queryHash: String,
+    orderToken: String? = null,
     summarize: (IndexedHttpHistory) -> JsonObject
 ): String {
     val rows = ArrayList<Pair<IndexedHttpHistory, String>>(count)
@@ -309,7 +347,7 @@ internal fun buildBudgetedSearchPage(
         }
         val nextCursor = if (returned > 0 && (moreRows || truncatedByBudget)) {
             require(offset <= Int.MAX_VALUE - returned) { "History cursor offset exceeds the supported range" }
-            encodeStableHistoryCursor(snapshotMaxId, offset + returned, rows[returned - 1].first, sort, queryHash)
+            encodeStableHistoryCursor(snapshotMaxId, offset + returned, rows[returned - 1].first, sort, queryHash, orderToken)
         } else null
         val metadata = buildJsonObject {
             put("total", total)
@@ -366,30 +404,36 @@ private fun historyQueryHash(args: SearchHttpHistory): String {
 internal fun matchesJsonContent(
     item: ProxyHttpRequestResponse, requiredKey: String?, requiredContent: String?
 ): Boolean {
-    val bodies = listOfNotNull(
-        safeSmart { item.finalRequest().bodyToString() },
-        safeSmart { item.response()?.bodyToString() }
-    )
-    return bodies.any { raw ->
-        val root = safeSmart { Json.parseToJsonElement(raw) } ?: return@any false
-        val paths = linkedSetOf<String>()
-        fun visit(element: JsonElement, path: String, depth: Int) {
-            if (depth > 30 || paths.size >= 10_000) return
-            when (element) {
-                is JsonObject -> element.forEach { (key, value) ->
-                    val next = if (path.isEmpty()) key else "$path.$key"
-                    paths += next
-                    visit(value, next, depth + 1)
-                }
-                is JsonArray -> element.take(100).forEach { visit(it, "$path[]", depth + 1) }
-                else -> Unit
-            }
-        }
-        visit(root, "", 0)
-        (requiredKey.isNullOrBlank() || paths.any {
-            it.equals(requiredKey, ignoreCase = true) || it.substringAfterLast('.').equals(requiredKey, ignoreCase = true)
-        }) && (requiredContent.isNullOrBlank() || root.toString().contains(requiredContent, ignoreCase = true))
+    fun matches(raw: String?): Boolean {
+        val root = raw?.let { safeSmart { Json.parseToJsonElement(it) } } ?: return false
+        return (requiredKey.isNullOrBlank() || hasJsonPath(root, requiredKey)) &&
+            (requiredContent.isNullOrBlank() || root.toString().contains(requiredContent, ignoreCase = true))
     }
+    return matches(safeSmart { item.finalRequest().bodyToString() }) ||
+        matches(safeSmart { item.response()?.bodyToString() })
+}
+
+private fun hasJsonPath(root: JsonElement, wanted: String): Boolean {
+    val pending = ArrayDeque<Pair<String, JsonElement>>()
+    pending.addLast("" to root)
+    while (pending.isNotEmpty()) {
+        val (path, element) = pending.removeLast()
+        when (element) {
+            is JsonObject -> for ((key, value) in element) {
+                val next = if (path.isEmpty()) key else "$path.$key"
+                if (next.equals(wanted, ignoreCase = true) || key.substringAfterLast('.').equals(wanted, ignoreCase = true)) {
+                    return true
+                }
+                if (value is JsonObject || value is JsonArray) pending.addLast(next to value)
+            }
+            is JsonArray -> {
+                val next = "$path[]"
+                for (value in element) if (value is JsonObject || value is JsonArray) pending.addLast(next to value)
+            }
+            else -> Unit
+        }
+    }
+    return false
 }
 
 internal fun buildBudgetedExchange(
@@ -416,48 +460,81 @@ internal fun buildBudgetedExchange(
     if ("SUMMARY" in parts) {
         values["summary"] = historySummary(item, fields, omitNulls)
     }
+    val orderedParts = listOf("REQUEST", "RESPONSE", "NOTES").filter(parts::contains)
     val omitted = mutableListOf<String>()
-    for (part in listOf("REQUEST", "RESPONSE", "NOTES")) {
-        if (part !in parts) continue
+    require(exchangeResult(values, orderedParts).toString().length <= maxOutputChars) {
+        "Exchange metadata exceeds maxOutputChars; request fewer summary fields or increase the output budget"
+    }
+    for ((index, part) in orderedParts.withIndex()) {
         val key = part.lowercase(Locale.ROOT)
-        if (part == "RESPONSE" && response == null) {
-            values[key] = JsonNull
-            continue
+        val pending = orderedParts.drop(index + 1)
+        // Count the already accepted JSON, comma, key and colon once. Each trial only encodes its new window.
+        val prefixChars = JsonObject(values).toString().length + JsonPrimitive(key).toString().length + 2
+        fun valueBudget(omissions: List<String>): Int {
+            val footerChars = exchangeResult(emptyMap(), omissions + pending).toString().length - 1
+            return maxOutputChars - prefixChars - footerChars
         }
-        val remaining = maxOutputChars - JsonObject(values).toString().length - 256
-        if (remaining < 512) {
+        val available = valueBudget(omitted)
+        fun fits(value: JsonElement): Boolean = value.toString().length <= available
+
+        val window = when {
+            part == "RESPONSE" && response == null -> JsonNull.takeIf(::fits)
+            !fits(JsonNull) -> null
+            else -> {
+                val raw = when (part) {
+                    "REQUEST" -> item.finalRequest().toString()
+                    "RESPONSE" -> checkNotNull(response).toString()
+                    else -> item.annotations().notes().orEmpty()
+                }
+                val text = sanitizeHistoryText(raw, redactSecrets, compact)
+                fitExchangeWindow(raw, text, contentOffset, minOf(maxMessageChars, maxOutputChars), ::fits)
+            }
+        }
+        if (window != null) {
+            values[key] = window
+        } else {
             omitted += part
-            values[key] = buildJsonObject {
+            val placeholder = buildJsonObject {
                 put("text", "")
                 put("offset", contentOffset)
                 put("nextOffset", contentOffset)
                 put("truncated", true)
                 put("omittedByOutputBudget", true)
-                put("retrieval", "Request this part alone with the same contentOffset, or use its burp:// resource URI")
+                put("retrieval", "Request this part alone with the same contentOffset")
             }
-            continue
+            if (placeholder.toString().length <= valueBudget(omitted)) values[key] = placeholder
         }
-        val raw = when (part) {
-            "REQUEST" -> item.finalRequest().toString()
-            "RESPONSE" -> checkNotNull(response).toString()
-            else -> item.annotations().notes().orEmpty()
-        }
-        val allowed = minOf(maxMessageChars, (remaining - 256).coerceAtLeast(256))
-        var window = messageWindow(raw, contentOffset, allowed, redactSecrets, compact)
-        var trial = JsonObject(values + (key to window))
-        if (trial.toString().length > maxOutputChars) {
-            val overflow = trial.toString().length - maxOutputChars
-            val reduced = (allowed - overflow - 64).coerceAtLeast(256)
-            window = messageWindow(raw, contentOffset, reduced, redactSecrets, compact)
-            trial = JsonObject(values + (key to window))
-        }
-        if (trial.toString().length <= maxOutputChars) values[key] = window else omitted += part
     }
-    values["omittedParts"] = JsonArray(omitted.map(::JsonPrimitive))
-    values["complete"] = JsonPrimitive(omitted.isEmpty())
-    val result = JsonObject(values)
-    check(result.toString().length <= maxOutputChars) { "maxOutputChars is too small for requested exchange metadata" }
-    return result
+    return exchangeResult(values, omitted)
+}
+
+private fun exchangeResult(values: Map<String, JsonElement>, omitted: List<String>): JsonObject =
+    buildJsonObject {
+        values.forEach { (key, value) -> put(key, value) }
+        put("omittedParts", JsonArray(omitted.map(::JsonPrimitive)))
+        put("complete", omitted.isEmpty())
+    }
+
+private fun fitExchangeWindow(
+    raw: String, text: String, offset: Int, maxChars: Int, fits: (JsonObject) -> Boolean
+): JsonObject? {
+    val full = preparedMessageWindow(raw, text, offset, maxChars)
+    if (fits(full)) return full
+
+    var low = 1
+    var high = minOf(maxChars - 1, text.length - offset.coerceAtMost(text.length))
+    var best: JsonObject? = null
+    while (low <= high) {
+        val size = (low + high) / 2
+        val candidate = preparedMessageWindow(raw, text, offset, size)
+        if (fits(candidate)) {
+            best = candidate
+            low = size + 1
+        } else {
+            high = size - 1
+        }
+    }
+    return best?.takeUnless { it["text"] == JsonPrimitive("") && it["nextOffset"] != JsonNull }
 }
 
 private inline fun <T> safeSmart(block: () -> T): T? = try {

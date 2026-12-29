@@ -2,10 +2,15 @@ package net.portswigger.mcp.tools
 
 import burp.api.montoya.http.message.requests.HttpRequest
 import burp.api.montoya.http.message.responses.HttpResponse
+import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.HttpService
+import burp.api.montoya.organizer.OrganizerItem
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
@@ -68,7 +73,65 @@ class AdvancedToolsTest {
         assertTrue(exchange.exchangeId.startsWith("mcp-"))
         assertTrue(exchange.messageId < 0)
         assertSame(exchange, TrafficStore.byExchangeId(exchange.exchangeId))
+        assertSame(exchange, TrafficStore.byId(exchange.messageId, "MCP"))
+        assertEquals(null, TrafficStore.byId(exchange.messageId, "REPEATER"))
+        assertEquals(null, TrafficStore.byId(exchange.messageId, "INTRUDER"))
         assertTrue(result.contains("\"nextOffset\":256"), result)
+    }
+
+    @Test
+    fun `response comparison separates status code from protocol and preserves body line endings`() {
+        val service = mockk<HttpService>()
+        fun analyzed(id: Int, status: String, body: String) = analyzeExchange(
+            ExchangeView("PROXY", id, service, "", "$status\r\nContent-Type: text/plain\r\n\r\n$body")
+        )
+        val left = analyzed(1, "HTTP/1.1 200 OK", "a\r\nb")
+        val right = analyzed(2, "HTTP/2 200", "a\nb")
+        val comparison = compareExchanges(left, right)
+        assertEquals("false", comparison.getValue("statusChanged").jsonPrimitive.content)
+        assertEquals("-1", comparison.getValue("bodyLengthDelta").jsonPrimitive.content)
+        assertTrue(left.metrics["bodySha256"] != right.metrics["bodySha256"])
+        assertEquals("true", compareExchanges(left, analyzed(3, "HTTP/2 404", "a\nb"))
+            .getValue("statusChanged").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `Site Map keys distinguish responses and reject ambiguous legacy keys`() {
+        val service = mockk<HttpService>(relaxed = true)
+        val request = mockk<HttpRequest>(relaxed = true)
+        every { request.httpService() } returns service
+        every { request.toString() } returns "GET /invoice HTTP/1.1\r\n\r\n"
+        fun item(status: Int): HttpRequestResponse {
+            val response = mockk<HttpResponse>(relaxed = true)
+            every { response.toString() } returns "HTTP/1.1 $status\r\n\r\n"
+            return mockk<HttpRequestResponse> {
+                every { request() } returns request
+                every { response() } returns response
+            }
+        }
+        val first = item(200)
+        val second = item(404)
+        val firstKey = siteMapSummary(first).getValue("key").jsonPrimitive.content
+        val secondKey = siteMapSummary(second).getValue("key").jsonPrimitive.content
+        assertTrue(firstKey != secondKey)
+        assertSame(second, resolveSiteMapKeys(sequenceOf(first, second), listOf(secondKey)).single().item)
+        assertThrows(IllegalArgumentException::class.java) {
+            resolveSiteMapKeys(sequenceOf(first, second), listOf(firstKey.substringBefore(':')))
+        }
+    }
+
+    @Test
+    fun `Organizer bounds long notes in the index and leaves a continuation for other rows`() {
+        val item = mockk<OrganizerItem>(relaxed = true)
+        every { item.annotations().notes() } returns "\"".repeat(100_000)
+        val summary = organizerSummary(item)
+        assertEquals(256, summary.getValue("notes").jsonPrimitive.content.length)
+        assertEquals("true", summary.getValue("notesTruncated").jsonPrimitive.content)
+        val page = jsonPage(List(50) { item }, 50, 0, 2000, ::organizerSummary)
+        assertTrue(page.length <= 2000)
+        val parsed = Json.parseToJsonElement(page).jsonObject
+        assertTrue(parsed.getValue("returned").jsonPrimitive.content.toInt() in 1..49)
+        assertEquals(parsed["returned"], parsed["nextOffset"])
     }
 
     @Test

@@ -33,7 +33,10 @@ Start with a compact index and retrieve full content only for relevant entries:
 
 Use the identifier returned by the same source. Proxy IDs, Organizer IDs, WebSocket message IDs, managed WebSocket session IDs, Repeater `tabId` values, editor `snapshotId` values, and captured exchange/message IDs are not interchangeable. In `get_request_by_index`, `index` means Burp's native `#` ID, not a list position. A tab title, Trace ID, URL, or hash is not a native ID.
 
-Follow `nextCursor`, `nextOffset`, truncation metadata, and per-part continuation fields. Keep the original filters with a cursor and reuse `snapshotMaxId` when the tool returns it. An empty result may reflect scope, color, static-asset, or other filters rather than the absence of traffic. Refine filters before increasing output limits.
+- For `search_http_history`, select the fields you need on the first page, such as `["id", "method", "host", "path", "statusCode"]`. Pass `nextCursor` back as `cursor` with the same filters, projection, and sort. The cursor carries the snapshot. For offset-based history tools, use `nextOffset` as `offset` and pass `snapshotMaxId` only if the tool accepts it.
+- For `get_http_exchange`, use `parts: ["SUMMARY"]` for metadata or `parts: ["RESPONSE"]` for the response alone. Pass a part's `nextOffset` as `contentOffset` when more of that part is needed. `complete: true` means no requested part was omitted by the output budget. Individual parts can still have unread content. If a needed part appears in `omittedParts`, request it alone at the same `contentOffset` instead of repeating the combined call.
+
+An empty result may reflect scope, color, static-asset, or other filters rather than the absence of traffic. Refine filters before increasing output limits.
 
 Repeater and Intruder capture may cover only traffic observed after the extension loaded. Editor snapshots do not expose undisplayed native back/forward history. Preserve reported attribution confidence; a probable association is not proof of a specific source tab.
 

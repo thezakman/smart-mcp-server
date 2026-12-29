@@ -34,12 +34,8 @@ class SmartHistoryToolsTest {
         mimeType = "JSON",
         hasResponse = true,
         hasParameters = false,
-        requestBytes = 10,
         responseBytes = responseBytes,
-        responseStartMillis = latency,
-        headerNames = emptySet(),
-        headerValues = "",
-        traceIds = emptySet()
+        responseStartMillis = latency
     )
 
     @Test
@@ -52,14 +48,17 @@ class SmartHistoryToolsTest {
     }
 
     @Test
-    fun `history index extracts headers and trace identifiers without retaining bodies`() {
+    fun `header values are matched individually without flattening names or truncating later values`() {
         val request = mockk<HttpRequest>(relaxed = true)
         val response = mockk<HttpResponse>(relaxed = true)
         val item = mockk<ProxyHttpRequestResponse>(relaxed = true)
         val traceHeader = mockk<HttpHeader>()
         every { traceHeader.name() } returns "traceparent"
         every { traceHeader.value() } returns "00-abc123-def456-01"
-        every { request.headers() } returns listOf(traceHeader)
+        val filler = mockk<HttpHeader>()
+        every { filler.name() } returns "x-filler"
+        every { filler.value() } returns "z".repeat(65_540)
+        every { request.headers() } returns listOf(filler, traceHeader)
         every { response.headers() } returns emptyList()
         every { request.url() } returns "https://example.com/api"
         every { item.id() } returns 7
@@ -68,11 +67,27 @@ class SmartHistoryToolsTest {
         every { item.annotations().highlightColor() } returns HighlightColor.NONE
 
         HistoryMetadataIndex.clear()
-        val indexed = HistoryMetadataIndex.refresh(listOf(item)).single()
+        HistoryMetadataIndex.refresh(listOf(item))
+        verify(exactly = 0) { request.headers() }
+        verify(exactly = 0) { request.parameters() }
+        verify(exactly = 0) { response.toByteArray() }
+        assertTrue(matchesHistoryHeaders(item, "Traceparent", "abc123", "def456"))
+        assertFalse(matchesHistoryHeaders(item, null, "traceparent", null))
+    }
 
-        assertTrue("traceparent" in indexed.headerNames)
-        assertTrue(indexed.headerValues.contains("abc123"))
-        assertEquals(setOf("00-abc123-def456-01"), indexed.traceIds)
+    @Test
+    fun `same history id refreshes metadata when its response changes`() {
+        val request = mockk<HttpRequest>(relaxed = true)
+        val item = mockk<ProxyHttpRequestResponse>(relaxed = true)
+        val original = mockk<HttpResponse>(relaxed = true)
+        val replacement = mockk<HttpResponse>(relaxed = true)
+        every { item.finalRequest() } returns request
+        every { item.response() } returnsMany listOf(original, replacement)
+        every { original.statusCode() } returns 200
+        every { replacement.statusCode() } returns 404
+        HistoryMetadataIndex.clear()
+        assertEquals(200, HistoryMetadataIndex.refresh(listOf(item)).single().statusCode)
+        assertEquals(404, HistoryMetadataIndex.refresh(listOf(item)).single().statusCode)
     }
 
     @Test
@@ -86,6 +101,17 @@ class SmartHistoryToolsTest {
         assertTrue(matchesJsonContent(item, "data.user.id", "Alice"))
         assertTrue(matchesJsonContent(item, "id", "42"))
         assertFalse(matchesJsonContent(item, "missing", null))
+    }
+
+    @Test
+    fun `JSON search finds a late array key without reading the response after a request match`() {
+        val request = mockk<HttpRequest>()
+        val item = mockk<ProxyHttpRequestResponse>()
+        every { request.bodyToString() } returns "[" + "{\"regular\":0},".repeat(100) + "{\"invoice\":true}]"
+        every { item.finalRequest() } returns request
+        assertTrue(matchesJsonContent(item, "invoice", null))
+        assertTrue(matchesJsonContent(item, "[].invoice", "true"))
+        verify(exactly = 0) { item.response() }
     }
 
     @Test
@@ -138,6 +164,40 @@ class SmartHistoryToolsTest {
         assertFalse("response" in requestOnly)
         verify(exactly = 0) { response.toString() }
         verify(exactly = 0) { item.annotations() }
+    }
+
+    @Test
+    fun `exchange window reserves final metadata and advances across escaped content`() {
+        val response = mockk<HttpResponse>()
+        val item = mockk<ProxyHttpRequestResponse>()
+        every { item.id() } returns 42
+        every { item.response() } returns response
+        val raw = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + "\"".repeat(331) + "a".repeat(2669)
+        every { response.toString() } returns raw
+
+        fun read(offset: Int) = buildBudgetedExchange(item, setOf("RESPONSE"), emptySet(),
+            offset, 10000, 2000, false, false, true).also { assertTrue(it.toString().length <= 2000) }
+        val first = read(0).getValue("response").jsonObject
+        val nextOffset = first.getValue("nextOffset").jsonPrimitive.content.toInt()
+        assertEquals(1370, nextOffset)
+        assertEquals(raw.take(nextOffset), first.getValue("text").jsonPrimitive.content)
+        val second = read(nextOffset).getValue("response").jsonObject
+        assertTrue(raw.substring(nextOffset).startsWith(second.getValue("text").jsonPrimitive.content))
+    }
+
+    @Test
+    fun `ranked continuation preserves order across metric changes and deletion of the cursor item`() {
+        val initial = listOf(indexed(6, 300, 300), indexed(5, 200, 200), indexed(4, 0, 0), indexed(3, 50, 50))
+        RankedHistorySnapshots.clear()
+        val token = RankedHistorySnapshots.remember(initial, "query")
+        val order = RankedHistorySnapshots.get(token, "query")
+        assertThrows(IllegalArgumentException::class.java) { RankedHistorySnapshots.get(token, "different-query") }
+        val changed = listOf(indexed(6, 300, 300), indexed(5, 150, 150), indexed(4, 250, 250), indexed(7, 20, 20))
+            .associateBy { it.id }
+        assertEquals(listOf(4), rankedPageEntries(order, changed, 5).map { it.id }.toList())
+        assertEquals(listOf(4), rankedPageEntries(order, changed - 5, 5).map { it.id }.toList())
+        RankedHistorySnapshots.clear()
+        assertThrows(IllegalArgumentException::class.java) { RankedHistorySnapshots.get(token, "query") }
     }
 
     @Test

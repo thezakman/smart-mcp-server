@@ -43,29 +43,28 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
 
     mcpTool<GetSiteMapItemsByKey>(
         "Fetch selected Site Map request/response pairs using keys returned by list_site_map. " +
-            "Messages are bounded and credentials remain unchanged. No traffic is sent.",
+            "Ambiguous keys are rejected. Messages and the complete JSON result are bounded. No traffic is sent.",
         behavior = READ_ONLY_TOOL
     ) {
         require(keys.isNotEmpty()) { "Provide at least one Site Map key" }
         require(keys.size <= 20) { "At most 20 Site Map keys may be requested" }
         validateMessageWindow(contentOffset, maxMessageChars)
+        validateDetailBudget(maxOutputChars)
         requireAccess(DataAccessType.HTTP_HISTORY)
-        val wanted = keys.toSet()
-        val matches = api.siteMap().requestResponses().filter { siteMapKey(it) in wanted }
-        if (matches.isEmpty()) return@mcpTool "No Site Map items match the supplied keys"
-        buildJsonArray {
-            matches.forEach { item ->
-                add(buildJsonObject {
-                    put("key", siteMapKey(item))
-                    put("summary", siteMapSummary(item))
-                    put("request", messageWindow(item.request()?.toString().orEmpty(), contentOffset,
-                        maxMessageChars, redact = false, compact = false))
-                    put("response", messageWindow(item.response()?.toString().orEmpty(), contentOffset,
-                        maxMessageChars, redact = false, compact = false))
-                    put("notes", item.annotations()?.notes().orEmpty())
-                })
+        val matches = resolveSiteMapKeys(api.siteMap().requestResponses().asSequence(), keys)
+        boundedDetails(matches, maxOutputChars) { (item, key, request, response) ->
+            buildJsonObject {
+                put("key", key)
+                put("summary", siteMapSummary(item, key))
+                put("request", messageWindow(request, contentOffset, maxMessageChars, redact = false, compact = false))
+                put("response", response?.let {
+                    messageWindow(it, contentOffset, maxMessageChars, redact = false, compact = false)
+                } ?: JsonNull)
+                val note = messageWindow(item.annotations()?.notes().orEmpty(), contentOffset, maxMessageChars, false, false)
+                put("notes", note.getValue("text"))
+                put("notesNextOffset", note.getValue("nextOffset"))
             }
-        }.toString()
+        }
     }
 
     mcpTool<ListOrganizerItems>(
@@ -80,32 +79,34 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
             safeValue { it.httpService()?.host()?.contains(hostFilter, ignoreCase = true) } == true
         }
         val list = items.toList().let { if (newestFirst) it.asReversed() else it }
-        jsonPage(list, count, offset) { organizerSummary(it) }
+        validateDetailBudget(maxOutputChars)
+        jsonPage(list, count, offset, maxOutputChars) { organizerSummary(it) }
     }
 
     mcpTool<GetOrganizerItemsById>(
-        "Fetch full Organizer entries by native IDs. Request, response and notes are returned unchanged in bounded chunks.",
+        "Fetch Organizer entries by native IDs. Request, response and notes are returned in bounded chunks.",
         behavior = READ_ONLY_TOOL
     ) {
         require(ids.isNotEmpty()) { "Provide at least one Organizer ID" }
         require(ids.size <= 20) { "At most 20 Organizer IDs may be requested" }
         validateMessageWindow(contentOffset, maxMessageChars)
+        validateDetailBudget(maxOutputChars)
         requireAccess(DataAccessType.ORGANIZER)
         val wanted = ids.toSet()
         val matches = api.organizer().items().filter { it.id() in wanted }
         if (matches.isEmpty()) return@mcpTool "No Organizer items match IDs: $ids"
-        buildJsonArray {
-            matches.forEach { item ->
-                add(buildJsonObject {
-                    put("id", item.id())
-                    put("summary", organizerSummary(item))
-                    put("request", messageWindow(item.request()?.toString().orEmpty(), contentOffset,
-                        maxMessageChars, redact = false, compact = false))
-                    put("response", messageWindow(item.response()?.toString().orEmpty(), contentOffset,
-                        maxMessageChars, redact = false, compact = false))
-                })
+        boundedDetails(matches, maxOutputChars) { item ->
+            buildJsonObject {
+                put("id", item.id())
+                put("summary", organizerSummary(item))
+                put("request", messageWindow(item.request()?.toString().orEmpty(), contentOffset,
+                    maxMessageChars, redact = false, compact = false))
+                put("response", messageWindow(item.response()?.toString().orEmpty(), contentOffset,
+                    maxMessageChars, redact = false, compact = false))
+                put("notes", messageWindow(item.annotations().notes().orEmpty(), contentOffset,
+                    maxMessageChars, redact = false, compact = false))
             }
-        }.toString()
+        }
     }
 
     if (!readOnlyMode) mcpTool<SetOrganizerItemNotes>("Set notes on one Organizer item by native ID.", LOCAL_MUTATION_TOOL) {
@@ -234,7 +235,7 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
     ) {
         val left = resolveExchange(api, leftSource, leftId, config, requireDataAccess = true)
         val right = resolveExchange(api, rightSource, rightId, config, requireDataAccess = true)
-        compareExchanges(left, right).toString()
+        compareExchanges(analyzeExchange(left), analyzeExchange(right)).toString()
     }
 
     mcpTool<CompareAuthControls>(
@@ -242,13 +243,13 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
             "No traffic is sent. Returns per-response metrics and all pairwise status, header and JSON-key differences.",
         behavior = READ_ONLY_TOOL
     ) {
-        val anonymous = resolveExchange(api, anonymousSource, anonymousId, config, requireDataAccess = true)
-        val invalid = resolveExchange(api, invalidTokenSource, invalidTokenId, config, requireDataAccess = true)
-        val valid = resolveExchange(api, validTokenSource, validTokenId, config, requireDataAccess = true)
+        val anonymous = analyzeExchange(resolveExchange(api, anonymousSource, anonymousId, config, requireDataAccess = true))
+        val invalid = analyzeExchange(resolveExchange(api, invalidTokenSource, invalidTokenId, config, requireDataAccess = true))
+        val valid = analyzeExchange(resolveExchange(api, validTokenSource, validTokenId, config, requireDataAccess = true))
         buildJsonObject {
-            put("anonymous", exchangeMetrics(anonymous, parseRawMessage(anonymous.response)))
-            put("invalidToken", exchangeMetrics(invalid, parseRawMessage(invalid.response)))
-            put("validToken", exchangeMetrics(valid, parseRawMessage(valid.response)))
+            put("anonymous", anonymous.metrics)
+            put("invalidToken", invalid.metrics)
+            put("validToken", valid.metrics)
             put("anonymousVsInvalid", compareExchanges(anonymous, invalid))
             put("anonymousVsValid", compareExchanges(anonymous, valid))
             put("invalidVsValid", compareExchanges(invalid, valid))
@@ -376,11 +377,11 @@ private fun filteredSiteMap(api: MontoyaApi, args: ListSiteMap): List<HttpReques
                 ?.contains(args.mimeType, ignoreCase = true) == true)
     }.toList()
 
-private fun siteMapSummary(item: HttpRequestResponse): JsonObject {
+internal fun siteMapSummary(item: HttpRequestResponse, knownKey: String? = null): JsonObject {
     val request = item.request()
     val response = item.response()
     return buildJsonObject {
-        put("key", siteMapKey(item))
+        put("key", knownKey ?: siteMapPairKey(siteMapRequestKey(item, request?.toString().orEmpty()), response?.toString()))
         put("method", safeValue { request?.method() }?.let(::JsonPrimitive) ?: JsonNull)
         put("host", safeValue { request?.httpService()?.host() }?.let(::JsonPrimitive) ?: JsonNull)
         put("port", safeValue { request?.httpService()?.port() }?.let(::JsonPrimitive) ?: JsonNull)
@@ -393,24 +394,54 @@ private fun siteMapSummary(item: HttpRequestResponse): JsonObject {
     }
 }
 
-private fun siteMapKey(item: HttpRequestResponse): String {
+private fun siteMapRequestKey(item: HttpRequestResponse, requestText: String): String {
     val request = item.request()
     return sha256(buildString {
         append(safeValue { request?.httpService()?.host() }.orEmpty()).append(':')
         append(safeValue { request?.httpService()?.port() } ?: -1).append('|')
         append(safeValue { request?.method() }.orEmpty()).append('|')
         append(safeValue { request?.url() }.orEmpty()).append('|')
-        append(request?.toString().orEmpty())
+        append(requestText)
     })
 }
 
-private fun organizerSummary(item: burp.api.montoya.organizer.OrganizerItem): JsonObject = buildJsonObject {
+private fun siteMapPairKey(requestKey: String, response: String?): String =
+    "$requestKey:${response?.let(::sha256) ?: "none"}"
+
+internal data class SiteMapMatch(
+    val item: HttpRequestResponse, val key: String, val request: String, val response: String?
+)
+
+internal fun resolveSiteMapKeys(items: Sequence<HttpRequestResponse>, keys: List<String>): List<SiteMapMatch> {
+    val wanted = keys.distinct().groupBy { it.substringBefore(':') }
+    val resolved = mutableMapOf<String, SiteMapMatch>()
+    for (item in items) {
+        val request = item.request()?.toString().orEmpty()
+        val requestKey = siteMapRequestKey(item, request)
+        val candidates = wanted[requestKey] ?: continue
+        val response = item.response()?.toString()
+        val pairKey = siteMapPairKey(requestKey, response)
+        for (key in candidates) {
+            if (key == requestKey || key == pairKey) {
+                require(key !in resolved) { "Ambiguous Site Map key; refresh the list or use a captured exchange ID" }
+                resolved[key] = SiteMapMatch(item, pairKey, request, response)
+            }
+        }
+    }
+    return keys.distinct().map { key ->
+        requireNotNull(resolved[key]) { "A Site Map key no longer matches an item; refresh the list" }
+    }
+}
+
+internal fun organizerSummary(item: burp.api.montoya.organizer.OrganizerItem): JsonObject = buildJsonObject {
     val request = item.request()
     val response = item.response()
     put("id", item.id())
     put("status", safeValue { item.status().displayName() } ?: "unknown")
     put("highlight", safeValue { item.annotations().highlightColor().name } ?: "NONE")
-    put("notes", item.annotations().notes())
+    val note = messageWindow(item.annotations().notes().orEmpty(), 0, 256, false, false)
+    put("notes", note.getValue("text"))
+    put("notesTruncated", note.getValue("truncated"))
     put("method", safeValue { request?.method() }?.let(::JsonPrimitive) ?: JsonNull)
     put("host", safeValue { item.httpService()?.host() }?.let(::JsonPrimitive) ?: JsonNull)
     put("path", safeValue { request?.path() }?.let(::JsonPrimitive) ?: JsonNull)
@@ -420,7 +451,7 @@ private fun organizerSummary(item: burp.api.montoya.organizer.OrganizerItem): Js
     put("responseBytes", safeValue { response?.toByteArray()?.length() } ?: 0)
 }
 
-private data class ExchangeView(
+internal data class ExchangeView(
     val source: String,
     val id: Int,
     val service: burp.api.montoya.http.HttpService,
@@ -436,7 +467,8 @@ private fun resolveExchange(
             "Captured traffic access denied by Burp Suite"
         }
     }
-    return when (source.trim().uppercase(Locale.ROOT)) {
+    val selectedSource = source.trim().uppercase(Locale.ROOT)
+    return when (selectedSource) {
         "PROXY" -> {
             val item = api.proxy().history().firstOrNull { it.id() == id }
                 ?: error("No Proxy history item with Burp ID $id")
@@ -444,31 +476,42 @@ private fun resolveExchange(
                 item.response()?.toString().orEmpty())
         }
         "CAPTURED", "REPEATER", "INTRUDER", "MCP" -> {
-            val item = TrafficStore.byId(id) ?: error("No captured Repeater/Intruder exchange with message ID $id")
+            val item = TrafficStore.byId(id, selectedSource.takeUnless { it == "CAPTURED" })
+                ?: error("No exchange in $selectedSource with message ID $id")
             val host = item.host ?: error("Captured exchange $id has no HTTP service host")
             val port = item.port ?: if (item.secure == true) 443 else 80
             val service = HttpService.httpService(host, port, item.secure == true)
             ExchangeView(item.tool, id, service, item.request, item.response)
         }
-        else -> error("source must be PROXY, CAPTURED or MCP")
+        else -> error("source must be PROXY, CAPTURED, REPEATER, INTRUDER or MCP")
     }
 }
 
-private fun compareExchanges(left: ExchangeView, right: ExchangeView): JsonObject {
-    val leftResponse = parseRawMessage(left.response)
-    val rightResponse = parseRawMessage(right.response)
-    val leftJsonKeys = jsonKeys(leftResponse.body)
-    val rightJsonKeys = jsonKeys(rightResponse.body)
+internal data class AnalyzedExchange(
+    val exchange: ExchangeView,
+    val parsed: ParsedMessage,
+    val metrics: JsonObject,
+    val keys: Set<String>
+)
+
+internal fun analyzeExchange(exchange: ExchangeView): AnalyzedExchange {
+    val parsed = parseRawMessage(exchange.response)
+    return AnalyzedExchange(exchange, parsed, exchangeMetrics(exchange, parsed), jsonKeys(parsed.body))
+}
+
+internal fun compareExchanges(left: AnalyzedExchange, right: AnalyzedExchange): JsonObject {
+    val leftResponse = left.parsed
+    val rightResponse = right.parsed
     val headerNames = (leftResponse.headers.keys + rightResponse.headers.keys).sorted()
     return buildJsonObject {
-        put("left", exchangeMetrics(left, leftResponse))
-        put("right", exchangeMetrics(right, rightResponse))
-        put("sameResponse", left.response == right.response)
-        put("statusChanged", leftResponse.startLine != rightResponse.startLine)
-        put("responseLengthDelta", right.response.length - left.response.length)
+        put("left", left.metrics)
+        put("right", right.metrics)
+        put("sameResponse", left.exchange.response == right.exchange.response)
+        put("statusChanged", leftResponse.statusCode != rightResponse.statusCode)
+        put("responseLengthDelta", right.exchange.response.length - left.exchange.response.length)
         put("bodyLengthDelta", rightResponse.body.length - leftResponse.body.length)
-        put("jsonKeysOnlyLeft", JsonArray((leftJsonKeys - rightJsonKeys).sorted().map(::JsonPrimitive)))
-        put("jsonKeysOnlyRight", JsonArray((rightJsonKeys - leftJsonKeys).sorted().map(::JsonPrimitive)))
+        put("jsonKeysOnlyLeft", JsonArray((left.keys - right.keys).sorted().map(::JsonPrimitive)))
+        put("jsonKeysOnlyRight", JsonArray((right.keys - left.keys).sorted().map(::JsonPrimitive)))
         put("differingHeaders", buildJsonArray {
             headerNames.asSequence().filter { leftResponse.headers[it] != rightResponse.headers[it] }.take(100)
                 .forEach { name -> add(buildJsonObject {
@@ -484,19 +527,26 @@ private fun exchangeMetrics(exchange: ExchangeView, parsed: ParsedMessage): Json
     put("source", exchange.source)
     put("id", exchange.id)
     put("responseStartLine", parsed.startLine)
+    put("statusCode", parsed.statusCode?.let(::JsonPrimitive) ?: JsonNull)
     put("responseCharacters", exchange.response.length)
     put("bodyCharacters", parsed.body.length)
     put("responseSha256", sha256(exchange.response))
     put("bodySha256", sha256(parsed.body))
 }
 
-private data class ParsedMessage(val startLine: String, val headers: Map<String, String>, val body: String)
+internal data class ParsedMessage(
+    val startLine: String, val statusCode: Int?, val headers: Map<String, String>, val body: String
+)
+
+private val HTTP_STATUS_LINE = Regex("^HTTP/[^\\s]+[ \\t]+([0-9]{3})(?:[ \\t]|$)")
 
 private fun parseRawMessage(raw: String): ParsedMessage {
-    val normalized = raw.replace("\r\n", "\n")
-    val split = normalized.indexOf("\n\n")
-    val head = if (split >= 0) normalized.substring(0, split) else normalized
-    val body = if (split >= 0) normalized.substring(split + 2) else ""
+    val crlf = raw.indexOf("\r\n\r\n")
+    val lf = raw.indexOf("\n\n")
+    val useCrlf = crlf >= 0 && (lf < 0 || crlf < lf)
+    val split = if (useCrlf) crlf else lf
+    val head = if (split >= 0) raw.substring(0, split) else raw
+    val body = if (split >= 0) raw.substring(split + if (useCrlf) 4 else 2) else ""
     val lines = head.lines()
     val headers = linkedMapOf<String, String>()
     lines.drop(1).forEach { line ->
@@ -507,7 +557,9 @@ private fun parseRawMessage(raw: String): ParsedMessage {
             headers[name] = headers[name]?.let { "$it\n$value" } ?: value
         }
     }
-    return ParsedMessage(lines.firstOrNull().orEmpty(), headers, body)
+    val startLine = lines.firstOrNull().orEmpty()
+    val statusCode = HTTP_STATUS_LINE.find(startLine)?.groupValues?.get(1)?.toIntOrNull()
+    return ParsedMessage(startLine, statusCode, headers, body)
 }
 
 private fun parseHighlightColor(value: String): HighlightColor = try {
@@ -578,8 +630,35 @@ private fun mutationPreview(
     put("request", messageWindow(mutated.toString(), 0, maxChars, false, false))
 }
 
-private fun <T> jsonPage(items: List<T>, count: Int, offset: Int, encode: (T) -> JsonElement): String {
+internal fun <T> jsonPage(
+    items: List<T>, count: Int, offset: Int, maxOutputChars: Int? = null, encode: (T) -> JsonElement
+): String {
     val page = if (offset >= items.size) emptyList() else items.drop(offset).take(count)
+    if (maxOutputChars != null) {
+        val encoded = page.map { encode(it).toString() }
+        var length = 0
+        var included = 0
+        var prefix = ""
+        for (n in 0..encoded.size) {
+            if (n > 0) length += encoded[n - 1].length + if (n > 1) 1 else 0
+            val next = offset + n
+            val metadata = buildJsonObject {
+                put("total", items.size)
+                put("offset", offset)
+                put("returned", n)
+                put("nextOffset", if (next < items.size) JsonPrimitive(next) else JsonNull)
+                put("truncatedByBudget", n < encoded.size)
+            }.toString().dropLast(1) + ",\"items\":["
+            if (metadata.length + length + 2 <= maxOutputChars) {
+                included = n
+                prefix = metadata
+            }
+        }
+        require(prefix.isNotEmpty() && (included > 0 || encoded.isEmpty())) {
+            "The first item exceeds maxOutputChars; increase the output budget"
+        }
+        return encoded.take(included).joinToString(",", prefix, "]}")
+    }
     return buildJsonObject {
         put("total", items.size)
         put("offset", offset)
@@ -588,6 +667,25 @@ private fun <T> jsonPage(items: List<T>, count: Int, offset: Int, encode: (T) ->
         put("items", JsonArray(page.map(encode)))
     }.toString()
 }
+
+private fun validateDetailBudget(maxOutputChars: Int) {
+    require(maxOutputChars in 2000..200000) { "maxOutputChars must be between 2000 and 200000" }
+}
+
+private inline fun <T> boundedDetails(items: Iterable<T>, maxOutputChars: Int, encode: (T) -> JsonObject): String =
+    buildString {
+        append('[')
+        for (item in items) {
+            val encoded = encode(item).toString()
+            val separator = if (length > 1) 1 else 0
+            require(length + separator + encoded.length + 1 <= maxOutputChars) {
+                "The selected details exceed maxOutputChars; request fewer items or reduce maxMessageChars"
+            }
+            if (separator != 0) append(',')
+            append(encoded)
+        }
+        append(']')
+    }
 
 private fun validatePage(count: Int, offset: Int, maxCount: Int) {
     require(count in 1..maxCount) { "count must be between 1 and $maxCount" }
@@ -619,7 +717,8 @@ data class ListSiteMap(
 data class GetSiteMapItemsByKey(
     val keys: List<String>,
     val contentOffset: Int = 0,
-    val maxMessageChars: Int = 10_000
+    val maxMessageChars: Int = 10_000,
+    val maxOutputChars: Int = 200_000
 )
 
 @Serializable
@@ -627,14 +726,16 @@ data class ListOrganizerItems(
     val hostFilter: String? = null,
     val newestFirst: Boolean = true,
     val count: Int = 50,
-    val offset: Int = 0
+    val offset: Int = 0,
+    val maxOutputChars: Int = 20_000
 )
 
 @Serializable
 data class GetOrganizerItemsById(
     val ids: List<Int>,
     val contentOffset: Int = 0,
-    val maxMessageChars: Int = 10_000
+    val maxMessageChars: Int = 10_000,
+    val maxOutputChars: Int = 200_000
 )
 
 @Serializable data class SetOrganizerItemNotes(val id: Int, val notes: String)

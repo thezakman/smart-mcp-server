@@ -245,7 +245,10 @@ internal fun historyDetails(
 
 internal fun messageWindow(raw: String, offset: Int, maxChars: Int, redact: Boolean, compact: Boolean): JsonObject {
     validateMessageWindow(offset, maxChars)
-    val text = sanitizeHistoryText(raw, redact, compact)
+    return preparedMessageWindow(raw, sanitizeHistoryText(raw, redact, compact), offset, maxChars)
+}
+
+internal fun preparedMessageWindow(raw: String, text: String, offset: Int, maxChars: Int): JsonObject {
     var start = offset.coerceAtMost(text.length)
     if (start > 0 && start < text.length && text[start].isLowSurrogate() && text[start - 1].isHighSurrogate()) start++
     var end = (start.toLong() + maxChars).coerceAtMost(text.length.toLong()).toInt()

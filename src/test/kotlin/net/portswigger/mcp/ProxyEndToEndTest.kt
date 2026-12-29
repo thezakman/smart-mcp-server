@@ -17,7 +17,6 @@ import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.assertDoesNotThrow
 import org.slf4j.LoggerFactory
 import java.io.File
-import java.net.ServerSocket
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -33,11 +32,8 @@ class ProxyEndToEndTest {
 
     private val api = mockk<MontoyaApi>(relaxed = true)
     private val serverManager = KtorServerManager(api)
-    private val testPort = findAvailablePort()
+    private val testPort = TestPorts.available()
     private val persistedObject = mockk<PersistedObject>()
-
-    @Volatile
-    private var serverStarted = false
 
     init {
         every { persistedObject.getBoolean(any()) } returns true
@@ -60,26 +56,9 @@ class ProxyEndToEndTest {
     private lateinit var proxyProcess: Process
     private lateinit var client: TestStdioMcpClient
 
-    private fun findAvailablePort(): Int {
-        return ServerSocket(0).use { it.localPort }
-    }
-
     @BeforeEach
     fun setup(): Unit = runBlocking {
-        serverManager.start(config) { state ->
-            if (state is ServerState.Running) {
-                serverStarted = true
-            }
-        }
-
-        var attempts = 0
-        while (!serverStarted && attempts < 10) {
-            delay(100)
-            attempts++
-        }
-        if (!serverStarted) {
-            throw IllegalStateException("Server failed to start after timeout")
-        }
+        serverManager.startAndAwait(config)
 
         val jarFile = File("libs/mcp-proxy-all.jar")
         check(jarFile.exists()) {

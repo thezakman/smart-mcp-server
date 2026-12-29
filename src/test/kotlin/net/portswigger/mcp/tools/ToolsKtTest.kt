@@ -32,6 +32,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.portswigger.mcp.KtorServerManager
 import net.portswigger.mcp.ServerState
+import net.portswigger.mcp.TestPorts
+import net.portswigger.mcp.startAndAwait
 import net.portswigger.mcp.TestSseMcpClient
 import net.portswigger.mcp.config.McpConfig
 import net.portswigger.mcp.schema.HttpRequestResponse
@@ -42,7 +44,6 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
-import java.net.ServerSocket
 import javax.swing.JTextArea
 
 class ToolsKtTest {
@@ -50,8 +51,7 @@ class ToolsKtTest {
     private val client = TestSseMcpClient()
     private val api = mockk<MontoyaApi>(relaxed = true)
     private val serverManager = KtorServerManager(api)
-    private val testPort = findAvailablePort()
-    private var serverStarted = false
+    private val testPort = TestPorts.available()
     private var selectedToolProfile = "FULL"
     private val config: McpConfig
     private val mockHeaders = mutableListOf<HttpHeader>()
@@ -144,24 +144,13 @@ class ToolsKtTest {
     fun setup() {
         setupHttpHeaderMocks()
 
-        serverManager.start(config) { state ->
-            if (state is ServerState.Running) serverStarted = true
-        }
+        serverManager.startAndAwait(config)
 
         runBlocking {
-            var attempts = 0
-            while (!serverStarted && attempts < 30) {
-                delay(100)
-                attempts++
-            }
-            if (!serverStarted) throw IllegalStateException("Server failed to start after timeout")
-
             client.connectToServer("http://127.0.0.1:${testPort}")
             assertNotNull(client.ping(), "Ping should return a result")
         }
     }
-
-    private fun findAvailablePort() = ServerSocket(0).use { it.localPort }
 
     @AfterEach
     fun tearDown() {
@@ -1033,18 +1022,9 @@ class ToolsKtTest {
             every { collaboratorServer.address() } returns "burpcollaborator.net"
 
             serverManager.stop {}
-            serverStarted = false
-            serverManager.start(config) { state ->
-                if (state is ServerState.Running) serverStarted = true
-            }
+            serverManager.startAndAwait(config)
 
             runBlocking {
-                var attempts = 0
-                while (!serverStarted && attempts < 30) {
-                    delay(100)
-                    attempts++
-                }
-                if (!serverStarted) throw IllegalStateException("Server failed to start after timeout")
                 client.connectToServer("http://127.0.0.1:${testPort}")
             }
         }
@@ -1290,19 +1270,9 @@ class ToolsKtTest {
         every { version.edition() } returns BurpSuiteEdition.PROFESSIONAL
 
         serverManager.stop {}
-        serverStarted = false
-        serverManager.start(config) { state ->
-            if (state is ServerState.Running) serverStarted = true
-        }
+        serverManager.startAndAwait(config)
 
         runBlocking {
-            var attempts = 0
-            while (!serverStarted && attempts < 30) {
-                delay(100)
-                attempts++
-            }
-            if (!serverStarted) throw IllegalStateException("Server failed to start after timeout")
-
             client.connectToServer("http://127.0.0.1:${testPort}")
 
             val tools = client.listTools()

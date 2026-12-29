@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.14.4</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.14.5</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.14.4` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.14.5` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -286,7 +286,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.14.4 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.14.5 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -553,7 +553,9 @@ with the same mutation fields. A mismatch fails closed before target approval or
 
 IDs are Burp's persistent IDs, not positions in a filtered list. Smart search results are newest first by default.
 `search_http_history` returns an opaque `nextCursor` that retains the first page's native-ID snapshot.
-Its `fields`, `omitNulls` and `maxOutputChars` parameters directly control result size. In Full compatibility,
+The `SLOWEST` and `LARGEST_RESPONSE` sorts retain the original matching order for that cursor. Deleted entries
+are skipped. If a ranked cursor expires or is evicted, restart the search. Its `fields`, `omitNulls` and
+`maxOutputChars` parameters directly control result size. In Full compatibility,
 `offset` applies to filtered legacy history items; page responses include `total`, `returned`, `colorCounts` and `nextOffset`.
 `colorCounts` describes all matching items. Pagination reflects the current history snapshot; concurrent
 removals can still shift offsets. The first history page also returns `snapshotMaxId`; reuse it on later pages
@@ -631,8 +633,10 @@ rewriting. `build`, `shadowJar` and the compatible `embedProxyJar` entry point a
   member-tab ID.
 - Repeater sends and Intruder attacks completed before the extension registered cannot be reconstructed. Existing
   Repeater tabs contribute only editor states that Burp binds after registration.
-- Site Map entries do not expose a native Montoya ID, so `list_site_map` returns a SHA-256 lookup key derived from
-  the request and service.
+- Site Map entries do not expose a native Montoya ID. The lookup key returned by `list_site_map` identifies both
+  the request and the captured response. Older request-only keys work when they resolve to a single pair.
+  Ambiguous keys are rejected. Organizer list notes are previews. Use `get_organizer_items_by_id` to read the
+  full note in chunks.
 - `offset` can shift when entries are removed. Proxy triage pages return `snapshotMaxId` to exclude newer arrivals;
   retain native IDs for evidence references.
 - Explicit mutation supports one request at a time. There is no automatic payload batch or retry loop.

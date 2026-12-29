@@ -238,7 +238,8 @@ object TrafficStore {
         return exchange
     }
 
-    fun byId(messageId: Int): CapturedExchange? = buffers.values.asSequence()
+    fun byId(messageId: Int, source: String? = null): CapturedExchange? =
+        (if (source == null) buffers.values.asSequence() else sequenceOf(buffers[source]).filterNotNull())
         .flatMap { it.snapshot().asSequence() }
         .lastOrNull { it.messageId == messageId }
 

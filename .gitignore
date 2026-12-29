@@ -38,3 +38,6 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### Local agent session exports (may contain captured traffic) ###
+codex-session-*.md

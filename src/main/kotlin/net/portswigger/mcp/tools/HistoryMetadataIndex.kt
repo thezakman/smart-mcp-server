@@ -1,6 +1,8 @@
 package net.portswigger.mcp.tools
 
 import burp.api.montoya.core.HighlightColor
+import burp.api.montoya.http.message.requests.HttpRequest
+import burp.api.montoya.http.message.responses.HttpResponse
 import burp.api.montoya.proxy.ProxyHttpRequestResponse
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -20,23 +22,29 @@ internal data class IndexedHttpHistory(
     val mimeType: String?,
     val hasResponse: Boolean,
     val hasParameters: Boolean,
-    val requestBytes: Int,
     val responseBytes: Int,
-    val responseStartMillis: Long?,
-    val headerNames: Set<String>,
-    val headerValues: String,
-    val traceIds: Set<String>
+    val responseStartMillis: Long?
 )
 
 /** Caches metadata extraction while always retaining the newest Montoya wrapper for each native ID. */
 internal object HistoryMetadataIndex {
-    private val entries = LinkedHashMap<Int, IndexedHttpHistory>()
+    private data class CacheEntry(
+        val indexed: IndexedHttpHistory, val request: HttpRequest, val response: HttpResponse?,
+        val measuredParameters: Boolean, val measuredSize: Boolean
+    )
+
+    private val entries = LinkedHashMap<Int, CacheEntry>()
     private var refreshCount = 0L
     private var rebuiltEntries = 0L
     private var metadataCacheHits = 0L
 
     @Synchronized
-    fun refresh(history: List<ProxyHttpRequestResponse>): List<IndexedHttpHistory> {
+    fun refresh(
+        history: List<ProxyHttpRequestResponse>,
+        measureParameters: Boolean = false,
+        measureResponseSize: Boolean = false,
+        measureTiming: Boolean = false
+    ): List<IndexedHttpHistory> {
         refreshCount++
         val currentIds = HashSet<Int>(history.size)
         val snapshot = ArrayList<IndexedHttpHistory>(history.size)
@@ -44,17 +52,25 @@ internal object HistoryMetadataIndex {
             val id = item.id()
             currentIds += id
             val color = item.annotations().highlightColor() ?: HighlightColor.NONE
-            val hasResponse = item.response() != null
+            val request = item.finalRequest()
+            val response = item.response()
+            val duration = if (measureTiming) {
+                safeIndex { item.timingData()?.timeBetweenRequestSentAndStartOfResponse()?.toMillis() }
+            } else null
             val cached = entries[id]
-            val indexed = if (cached != null && cached.color == color && cached.hasResponse == hasResponse) {
+            val entry = if (cached != null && cached.request === request && cached.response === response &&
+                (!measureParameters || cached.measuredParameters) && (!measureResponseSize || cached.measuredSize)) {
                 metadataCacheHits++
-                cached.copy(item = item)
+                cached.copy(indexed = cached.indexed.copy(item = item, color = color, responseStartMillis = duration))
             } else {
                 rebuiltEntries++
-                index(item, color)
+                CacheEntry(
+                    index(id, item, color, request, response, duration, measureParameters, measureResponseSize),
+                    request, response, measureParameters, measureResponseSize
+                )
             }
-            entries[id] = indexed
-            snapshot += indexed
+            entries[id] = entry
+            snapshot += entry.indexed
         }
         entries.keys.retainAll(currentIds)
         return snapshot
@@ -71,30 +87,19 @@ internal object HistoryMetadataIndex {
     @Synchronized
     fun clear() {
         entries.clear()
+        RankedHistorySnapshots.clear()
         refreshCount = 0
         rebuiltEntries = 0
         metadataCacheHits = 0
     }
 
-    private fun index(item: ProxyHttpRequestResponse, color: HighlightColor): IndexedHttpHistory {
-        val request = item.finalRequest()
-        val response = item.response()
+    private fun index(
+        id: Int, item: ProxyHttpRequestResponse, color: HighlightColor, request: HttpRequest, response: HttpResponse?,
+        duration: Long?, measureParameters: Boolean, measureResponseSize: Boolean
+    ): IndexedHttpHistory {
         val url = safeIndex { request.url() }.orEmpty()
-        val headers = safeIndex { request.headers() }.orEmpty() + safeIndex { response?.headers() }.orEmpty()
-        val headerNames = headers.mapNotNull { safeIndex { it.name().lowercase(Locale.ROOT) } }.toSet()
-        val headerValues = headers.asSequence().mapNotNull { header ->
-            safeIndex { "${header.name().lowercase(Locale.ROOT)}: ${header.value()}" }
-        }.joinToString("\n").take(65_536)
-        val traceIds = headers.asSequence().mapNotNull { header ->
-            val name = safeIndex { header.name().lowercase(Locale.ROOT) } ?: return@mapNotNull null
-            if (name == "traceparent" || name == "tracestate" || name == "x-request-id" ||
-                name == "x-correlation-id" || name == "x-trace-id" || name == "request-id" ||
-                name.contains("trace") || name.contains("correlation")) {
-                safeIndex { header.value() }?.take(1024)
-            } else null
-        }.toSet()
         return IndexedHttpHistory(
-            id = item.id(),
+            id = id,
             item = item,
             color = color,
             url = url,
@@ -104,18 +109,28 @@ internal object HistoryMetadataIndex {
             statusCode = safeIndex { response?.statusCode()?.toInt() },
             mimeType = safeIndex { response?.mimeType()?.name?.uppercase(Locale.ROOT) },
             hasResponse = response != null,
-            hasParameters = safeIndex { request.parameters().isNotEmpty() } ?: false,
-            requestBytes = safeIndex { request.toByteArray().length() } ?: 0,
-            responseBytes = safeIndex { response?.toByteArray()?.length() } ?: 0,
-            responseStartMillis = safeIndex {
-                item.timingData()?.timeBetweenRequestSentAndStartOfResponse()?.toMillis()
-            },
-            headerNames = headerNames,
-            headerValues = headerValues,
-            traceIds = traceIds
+            hasParameters = measureParameters && safeIndex { request.parameters().isNotEmpty() } == true,
+            responseBytes = if (measureResponseSize) safeIndex { response?.toByteArray()?.length() } ?: 0 else 0,
+            responseStartMillis = duration
         )
     }
 }
+
+internal fun matchesHistoryHeaders(
+    item: ProxyHttpRequestResponse, headerName: String?, headerValue: String?, traceId: String?
+): Boolean {
+    if (headerName.isNullOrBlank() && headerValue.isNullOrBlank() && traceId.isNullOrBlank()) return true
+    val headers = safeIndex { item.finalRequest().headers() }.orEmpty() + safeIndex { item.response()?.headers() }.orEmpty()
+    return (headerName.isNullOrBlank() || headers.any { safeIndex { it.name().equals(headerName, ignoreCase = true) } == true }) &&
+        (headerValue.isNullOrBlank() || headers.any { safeIndex { it.value().contains(headerValue, ignoreCase = true) } == true }) &&
+        (traceId.isNullOrBlank() || headers.any {
+            val name = safeIndex { it.name().lowercase(Locale.ROOT) }.orEmpty()
+            (name in TRACE_HEADERS || name.contains("trace") || name.contains("correlation")) &&
+                safeIndex { it.value().contains(traceId, ignoreCase = true) } == true
+        })
+}
+
+private val TRACE_HEADERS = setOf("traceparent", "tracestate", "x-request-id", "request-id")
 
 internal fun indexedHistoryPath(url: String): String = try {
     URI(url).rawPath?.ifBlank { "/" } ?: "/"
