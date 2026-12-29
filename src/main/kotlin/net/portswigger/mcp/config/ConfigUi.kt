@@ -108,8 +108,9 @@ class ConfigUi(private val config: McpConfig, private val providers: List<Provid
     }
 
     fun getConfig(): McpConfig {
-        config.host = hostField.text
-        portField.text.toIntOrNull()?.let { config.port = it }
+        // Validation accepts surrounding spaces, so store the same trimmed values it checked.
+        config.host = hostField.text.trim()
+        portField.text.trim().toIntOrNull()?.let { config.port = it }
         return config
     }
 

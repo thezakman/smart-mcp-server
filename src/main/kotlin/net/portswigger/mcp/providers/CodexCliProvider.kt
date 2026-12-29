@@ -31,14 +31,18 @@ class CodexCliProvider(
 
 internal fun codexInstallCommand(codex: Path, host: String, port: Int): List<String> {
     require(port in 1..65535) { "Invalid MCP server port" }
-    // A wildcard is a bind address, not an address a client should connect to.
+    val url = clientEndpointUrl(host, port, "/mcp")
+    return listOf(codex.toString(), "mcp", "add", "burp", "--url", url)
+}
+
+/** A wildcard is a bind address, not an address a client should connect to. */
+internal fun clientEndpointUrl(host: String, port: Int, path: String? = null): String {
     val clientHost = when (host) {
         "0.0.0.0" -> "127.0.0.1"
         "::", "[::]" -> "::1"
         else -> host
     }
-    val url = URI("http", null, clientHost, port, "/mcp", null, null).toASCIIString()
-    return listOf(codex.toString(), "mcp", "add", "burp", "--url", url)
+    return URI("http", null, clientHost, port, path, null, null).toASCIIString()
 }
 
 /** Quote each argument for POSIX shells or PowerShell, without a trailing newline. */

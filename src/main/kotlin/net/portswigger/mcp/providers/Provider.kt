@@ -41,7 +41,7 @@ class ClaudeDesktopProvider(private val logging: Logging, private val proxyJarMa
         val javaPath = javaPath()
         logging.logToOutput("Using Java from: $javaPath")
 
-        val sseUrl = "http://${config.host}:${config.port}"
+        val sseUrl = clientEndpointUrl(config.host, config.port)
         val burpServerConfig = buildJsonObject {
             put("command", JsonPrimitive(javaPath))
             put("args", buildJsonArray {

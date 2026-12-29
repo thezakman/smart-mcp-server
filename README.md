@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.15.2</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.15.3</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.15.2` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.15.3` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -214,6 +214,7 @@ Claude Code's CLI can launch the same packaged stdio proxy and keep the configur
    Enter. The extension copies a command equivalent to:
 
    ```sh
+   claude mcp remove --scope user burp >/dev/null 2>&1
    claude mcp add --scope user burp -- java -jar "/absolute/path/to/mcp-proxy-all.jar" --sse-url http://127.0.0.1:9876
    ```
 
@@ -221,7 +222,7 @@ Claude Code's CLI can launch the same packaged stdio proxy and keep the configur
    is connected.
 
 The command uses user scope so the Burp connection is available from every project. If you change the host or port
-in Burp, copy and run the generated command again. See the
+in Burp, copy and run the generated command again; it replaces the previous `burp` entry. See the
 [official Claude Code MCP documentation](https://docs.anthropic.com/en/docs/claude-code/mcp).
 
 ### Claude Desktop Client
@@ -286,7 +287,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.15.2 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.15.3 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 

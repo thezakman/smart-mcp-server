@@ -29,4 +29,13 @@ class ClaudeCliProviderTest {
             claudeInstallCommand(Path.of("claude"), Path.of("proxy.jar"), "localhost", 0)
         }.isFailure)
     }
+
+    @Test
+    fun `setup replaces an existing user entry without hiding the result of the new one`() {
+        val install = claudeInstallCommand(Path.of("claude"), Path.of("proxy.jar"), "127.0.0.1", 9999)
+        val add = "claude mcp add --scope user burp -- java -jar proxy.jar --sse-url http://127.0.0.1:9999"
+
+        check(claudeSetupCommand(install, false) == "claude mcp remove --scope user burp >/dev/null 2>&1; $add")
+        check(claudeSetupCommand(install, true) == "claude mcp remove --scope user burp *> \$null; $add")
+    }
 }
