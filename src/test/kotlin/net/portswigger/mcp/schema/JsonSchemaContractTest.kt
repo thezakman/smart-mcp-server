@@ -20,6 +20,20 @@ import org.junit.jupiter.api.Test
 
 class JsonSchemaContractTest {
     @Test
+    fun `raw request mode is optional across HTTP and upgrade tools`() {
+        for (type in listOf(net.portswigger.mcp.tools.SendHttp1Request::class,
+            net.portswigger.mcp.tools.CreateRepeaterTab::class, net.portswigger.mcp.tools.SendToIntruder::class,
+            net.portswigger.mcp.tools.OpenWebSocket::class)) {
+            val schema = type.asInputSchema()
+            assertEquals("boolean", schema.properties!!.getValue("normalizeLineEndings").jsonObject.getValue("type").jsonPrimitive.content)
+            org.junit.jupiter.api.Assertions.assertFalse(schema.required.orEmpty().contains("normalizeLineEndings"))
+        }
+        val defaults = Json.decodeFromString<net.portswigger.mcp.tools.SendHttp1Request>(
+            """{"content":"test","targetHostname":"example.invalid","targetPort":80,"usesHttps":false}""")
+        org.junit.jupiter.api.Assertions.assertTrue(defaults.normalizeLineEndings)
+    }
+
+    @Test
     fun `navigation focus is optional and defaults to no focus request`() {
         for (type in listOf(SelectBurpTool::class, SelectOrganizerItem::class, SelectRepeaterTab::class)) {
             val schema = type.asInputSchema()

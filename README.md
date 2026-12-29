@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.14.5</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.15.0</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.14.5` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.15.0` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -286,7 +286,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.14.5 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.15.0 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -708,6 +708,11 @@ Use `list_repeater_tabs` + `select_repeater_tab` for exact Repeater titles, `sel
 Recompute content-fitted crops for each payload/response and leave profile names unset unless a fixed region was explicitly requested. Let the user confirm/adjust. Reuse the same companion connection between preview and selector. Inspect saved images, use duplicate guards for batches, and return real evidence IDs/paths. If the screenshot companion or image-viewing capability is absent, offer manual OS capture or another available screenshot tool and continue native Burp operations; do not demand installation or claim an image was captured. The guide is available in Core, Full and Read-only; navigation remains excluded from Read-only.
 
 ### Operational control and Collaborator continuity
+
+`send_http1_request`, `create_repeater_tab`, `send_to_intruder` and `open_web_socket` accept
+`normalizeLineEndings` (default `true`). Set it to `false` for deliberate HTTP framing or literal escape
+sequences: the MCP passes the supplied text unchanged to Montoya. This does not promise wire-byte fidelity;
+Burp can still parse, repair or transform the request. HTTP/2 keeps its separate headers/body API.
 
 The Collaborator client is retained across MCP server stop/start and tool-profile changes while the extension
 remains loaded. `get_collaborator_interactions` can poll earlier MCP payloads after reconnecting, including in

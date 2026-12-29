@@ -162,6 +162,30 @@ class ToolsKtTest {
     @Nested
     inner class HttpToolsTests {
         @Test
+        fun `http1 raw mode preserves deliberate framing and literal escapes`() {
+            val raw = "POST / HTTP/1.1\nHost: example.invalid\rX-Test: literal\\nvalue\n\nbody\r\n\\n"
+            val supplied = slot<String>()
+            every { HttpRequest.httpRequest(any(), capture(supplied)) } answers {
+                val text = secondArg<String>()
+                mockk<HttpRequest>(relaxed = true).also { request ->
+                    every { request.toString() } returns text
+                }
+            }
+            val http = mockk<Http>(relaxed = true)
+            every { api.http() } returns http
+            every { http.sendRequest(any<HttpRequest>()) } returns null
+            runBlocking {
+                val result = client.callTool("send_http1_request", mapOf(
+                    "content" to raw, "targetHostname" to "example.invalid",
+                    "targetPort" to 80, "usesHttps" to false, "normalizeLineEndings" to false
+                ))
+                assertFalse(result?.isError == true)
+            }
+            assertEquals(raw, supplied.captured)
+            verify(exactly = 1) { http.sendRequest(any<HttpRequest>()) }
+        }
+
+        @Test
         fun `http1 line endings should be normalized`() {
             val httpService = mockk<Http>()
             val httpResponse = mockk<burp.api.montoya.http.message.HttpRequestResponse>()

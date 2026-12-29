@@ -87,6 +87,10 @@ internal fun normalizeHttpContent(content: String): String {
     return normalizePrelude(content.substring(0, preludeEnd)) + content.substring(preludeEnd)
 }
 
+/** Applies [normalizeHttpContent] unless the caller deliberately controls the message framing. */
+internal fun prepareHttp1Content(content: String, normalizeLineEndings: Boolean): String =
+    if (normalizeLineEndings) normalizeHttpContent(content) else content
+
 private val BLANK_LINE_MARKERS = listOf(
     "\r\n\r\n",         // actual CRLF blank line
     "\n\n",              // actual LF blank line
@@ -135,9 +139,10 @@ fun Server.registerTools(
     registerWebSocketTools(api, config, readOnlyMode = readOnlyCatalog)
     if (!readOnlyCatalog) registerUiNavigationTools(api, config)
 
-    if (!readOnlyCatalog) mcpTool<SendHttp1Request>("Issues an HTTP/1.1 request and returns the response.", BURP_GATED_TOOL) {
+    if (!readOnlyCatalog) mcpTool<SendHttp1Request>("Issues an HTTP/1.1 request and returns the response. Set normalizeLineEndings=false to pass the supplied text unchanged to Montoya; Burp may still transform it on the wire.", BURP_GATED_TOOL) {
+        val fixedContent = prepareHttp1Content(content, normalizeLineEndings)
         val allowed = runBlocking {
-            HttpRequestSecurity.checkHttpRequestPermission(targetHostname, targetPort, config, content, api)
+            HttpRequestSecurity.checkHttpRequestPermission(targetHostname, targetPort, config, fixedContent, api)
         }
         if (!allowed) {
             api.logging().logToOutput("MCP HTTP request denied: $targetHostname:$targetPort")
@@ -145,8 +150,6 @@ fun Server.registerTools(
         }
 
         api.logging().logToOutput("MCP HTTP/1.1 request: $targetHostname:$targetPort")
-
-        val fixedContent = normalizeHttpContent(content)
 
         val request = HttpRequest.httpRequest(toMontoyaService(), fixedContent)
         val response = OutboundRequestGate.withPermit { api.http().sendRequest(request) }
@@ -200,7 +203,7 @@ fun Server.registerTools(
     }
 
     if (fullCatalog) mcpUnitTool<CreateRepeaterTab>("Creates an HTTP/1.1 Repeater tab with the specified raw HTTP request and optional tab name. Make sure to use carriage returns appropriately. Prefer create_repeater_tab_http2 for modern web targets that speak HTTP/2.") {
-        val fixedContent = normalizeHttpContent(content)
+        val fixedContent = prepareHttp1Content(content, normalizeLineEndings)
         val request = HttpRequest.httpRequest(toMontoyaService(), fixedContent)
         api.repeater().sendToRepeater(request, tabName)
         TrafficStore.registerRepeaterTab(request, tabName)
@@ -214,7 +217,7 @@ fun Server.registerTools(
     }
 
     if (fullCatalog) mcpUnitTool<SendToIntruder>("Sends an HTTP request to Intruder with the specified HTTP request and optional tab name. Make sure to use carriage returns appropriately.") {
-        val fixedContent = normalizeHttpContent(content)
+        val fixedContent = prepareHttp1Content(content, normalizeLineEndings)
         val request = HttpRequest.httpRequest(toMontoyaService(), fixedContent)
         api.intruder().sendToIntruder(request, tabName)
     }
@@ -467,7 +470,9 @@ data class SendHttp1Request(
     override val targetHostname: String,
     override val targetPort: Int,
     override val usesHttps: Boolean,
-    val maxMessageChars: Int = 20_000
+    val maxMessageChars: Int = 20_000,
+    @ToolField("Normalize request-line/header line endings (default true). False passes the input unchanged to Montoya; this is not a wire-byte guarantee.")
+    val normalizeLineEndings: Boolean = true
 ) : HttpServiceParams
 
 @Serializable
@@ -487,7 +492,9 @@ data class CreateRepeaterTab(
     val content: String,
     override val targetHostname: String,
     override val targetPort: Int,
-    override val usesHttps: Boolean
+    override val usesHttps: Boolean,
+    @ToolField("Normalize request-line/header line endings (default true). False passes the input unchanged to Montoya; this is not a wire-byte guarantee.")
+    val normalizeLineEndings: Boolean = true
 ) : HttpServiceParams
 
 @Serializable
@@ -507,7 +514,9 @@ data class SendToIntruder(
     val content: String,
     override val targetHostname: String,
     override val targetPort: Int,
-    override val usesHttps: Boolean
+    override val usesHttps: Boolean,
+    @ToolField("Normalize request-line/header line endings (default true). False passes the input unchanged to Montoya; this is not a wire-byte guarantee.")
+    val normalizeLineEndings: Boolean = true
 ) : HttpServiceParams
 
 @Serializable

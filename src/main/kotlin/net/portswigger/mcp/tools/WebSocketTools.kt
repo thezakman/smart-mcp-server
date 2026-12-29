@@ -13,6 +13,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import net.portswigger.mcp.config.McpConfig
+import net.portswigger.mcp.schema.ToolField
 import net.portswigger.mcp.security.DataAccessSecurity
 import net.portswigger.mcp.security.DataAccessType
 import net.portswigger.mcp.security.HttpRequestSecurity
@@ -28,7 +29,9 @@ internal data class OpenWebSocket(
     override val targetHostname: String,
     override val targetPort: Int,
     override val usesHttps: Boolean,
-    val maxResponseChars: Int = 10_000
+    val maxResponseChars: Int = 10_000,
+    @ToolField("Normalize HTTP upgrade line endings (default true). False preserves supplied text before Montoya parsing.")
+    val normalizeLineEndings: Boolean = true
 ) : HttpServiceParams
 
 @Serializable
@@ -98,7 +101,7 @@ internal fun Server.registerWebSocketTools(api: MontoyaApi, config: McpConfig, r
             "upgradeRequest must contain 1..$MAX_UPGRADE_REQUEST_CHARS characters"
         }
         require(maxResponseChars in 256..50_000) { "maxResponseChars must be between 256 and 50000" }
-        val normalized = normalizeHttpContent(upgradeRequest)
+        val normalized = prepareHttp1Content(upgradeRequest, normalizeLineEndings)
         val allowed = runBlocking {
             HttpRequestSecurity.checkHttpRequestPermission(targetHostname, targetPort, config, normalized, api)
         }
