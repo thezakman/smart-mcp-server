@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -77,17 +78,12 @@ internal fun Server.registerWebSocketTools(api: MontoyaApi, config: McpConfig, r
 
     mcpTool<GetWebSocketSessionMessages>(
         "Read bounded text/binary messages observed on one MCP-managed WebSocket session. Binary payloads are Base64. " +
-            "Messages larger than 64 KiB are explicitly marked truncated. Use afterMessageId for stable forward polling. No traffic is sent.",
+            "Messages larger than 64 KiB are explicitly marked truncated. Pass nextAfterMessageId back as afterMessageId for stable forward polling. " +
+            "missedMessages counts messages evicted from the 64-message buffer before they were read. No traffic is sent.",
         READ_ONLY_TOOL
     ) {
         require(count in 1..100) { "count must be between 1 and 100" }
-        val messages = WebSocketSessionStore.messages(sessionId)
-            .asSequence().filter { afterMessageId == null || it.id > afterMessageId }.take(count).toList()
-        buildJsonObject {
-            put("session", Json.encodeToJsonElement(ManagedWebSocketSession.serializer(), WebSocketSessionStore.metadata(sessionId)))
-            putJsonArray("messages") { messages.forEach { add(Json.encodeToJsonElement(ManagedWebSocketMessage.serializer(), it)) } }
-            put("nextAfterMessageId", messages.lastOrNull()?.id?.let(::JsonPrimitive) ?: JsonNull)
-        }.toString()
+        webSocketMessagePage(sessionId, count, afterMessageId).toString()
     }
 
     if (readOnlyMode) return
@@ -198,6 +194,20 @@ internal fun Server.registerWebSocketTools(api: MontoyaApi, config: McpConfig, r
         LOCAL_MUTATION_TOOL.copy(idempotent = true)
     ) {
         Json.encodeToString(ManagedWebSocketSession.serializer(), WebSocketSessionStore.close(sessionId))
+    }
+}
+
+internal fun webSocketMessagePage(sessionId: String, count: Int, afterMessageId: Long?): JsonObject {
+    val messages = WebSocketSessionStore.messages(sessionId).asSequence()
+        .filter { afterMessageId == null || it.id > afterMessageId }.take(count).toList()
+    // IDs are consecutive, so a gap means older messages left the bounded buffer before this poll.
+    val missed = messages.firstOrNull()?.let { it.id - (afterMessageId ?: 0) - 1 } ?: 0
+    return buildJsonObject {
+        put("session", Json.encodeToJsonElement(ManagedWebSocketSession.serializer(), WebSocketSessionStore.metadata(sessionId)))
+        putJsonArray("messages") { messages.forEach { add(Json.encodeToJsonElement(ManagedWebSocketMessage.serializer(), it)) } }
+        // An empty poll keeps its position; returning null would restart the client from the first message.
+        put("nextAfterMessageId", (messages.lastOrNull()?.id ?: afterMessageId)?.let(::JsonPrimitive) ?: JsonNull)
+        put("missedMessages", missed.coerceAtLeast(0))
     }
 }
 

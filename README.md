@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.15.1</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.15.2</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.15.1` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.15.2` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -286,7 +286,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.15.1 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.15.2 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -450,7 +450,7 @@ Organizer, Site Map and capture workflows also incorporate reviewed ideas from
 | `close_web_socket` | Close one managed WebSocket | Idempotent for a retained session |
 | `create_repeater_tab_from_history` | Open the exact captured request in Repeater by native ID | Does not send the request |
 | `send_history_item_to_intruder` | Open the exact captured request in Intruder by native ID | Does not start an attack |
-| `replay_history_item` | Replay one captured request unchanged with the existing per-target approval | One request; no injection, batching or retries |
+| `replay_history_item` | Replay one captured request unchanged with the existing per-target approval | One request; no injection, batching or retries; returns an `exchangeId` for further chunks |
 | `list_site_map` | Compact Site Map inventory with filters and content-derived keys | 50 entries; no bodies |
 | `get_site_map_items_by_key` | Retrieve selected Site Map exchanges by key | Original content in bounded chunks |
 | `list_organizer_items` / `get_organizer_items_by_id` | Compact Organizer index followed by selected details | Native Organizer IDs; Collections are not exposed by Montoya |
@@ -487,8 +487,9 @@ closing tools.
 
 2. Keep the returned `sessionId`. Send one frame at a time with `send_web_socket_message`. Text is passed directly;
    binary input must be standard Base64.
-3. Poll `get_web_socket_session_messages` and continue from its `nextAfterMessageId`. Sent and received messages are
-   ordered together and record direction, type, encoding, size and explicit truncation.
+3. Poll `get_web_socket_session_messages` and pass its `nextAfterMessageId` back as `afterMessageId`. An idle poll
+   keeps the same position. `missedMessages` counts frames evicted from the buffer before they were read. Sent and
+   received messages are ordered together and record direction, type, encoding, size and explicit truncation.
 4. To reuse captured Proxy history, call `replay_web_socket_message` with its native message `sourceId`, destination
    `sessionId` and explicit `TEXT` or `BINARY`. Proxy history does not expose the original frame type. A captured
    server-to-client payload is rejected by default; replaying it toward the server requires

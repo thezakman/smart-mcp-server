@@ -8,6 +8,7 @@ import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.params.HttpParameter
 import burp.api.montoya.http.message.params.HttpParameterType
 import burp.api.montoya.http.message.requests.HttpRequest
+import burp.api.montoya.http.message.responses.HttpResponse
 import io.modelcontextprotocol.kotlin.sdk.server.Server
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
@@ -141,10 +142,10 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
     ) {
         requireAccess(DataAccessType.ORGANIZER)
         val pair = resolveExchange(api, source, id, config, requireDataAccess = true)
-        val request = HttpRequest.httpRequest(pair.service, pair.request)
+        // Reuse native Proxy messages so protocol and body bytes do not pass through a text conversion.
         val requestResponse = HttpRequestResponse.httpRequestResponse(
-            request,
-            burp.api.montoya.http.message.responses.HttpResponse.httpResponse(pair.response)
+            pair.originalRequest ?: HttpRequest.httpRequest(pair.service, pair.request),
+            pair.originalResponse ?: HttpResponse.httpResponse(pair.response)
         )
         notes?.let { require(it.length <= 100_000) { "notes must not exceed 100000 characters" } }
         val highlight = color?.let(::parseHighlightColor) ?: HighlightColor.NONE
@@ -296,6 +297,7 @@ internal fun Server.registerAdvancedTools(api: MontoyaApi, config: McpConfig, re
             put("location", location.uppercase(Locale.ROOT))
             name?.let { put("name", it) }
             put("statusCode", response?.statusCode()?.toInt()?.let(::JsonPrimitive) ?: JsonNull)
+            put("responseReceived", response != null)
             put("responseStartMillis", result.timingData().orElse(null)
                 ?.timeBetweenRequestSentAndStartOfResponse()?.toMillis()?.let(::JsonPrimitive) ?: JsonNull)
             put("response", messageWindow(response?.toString().orEmpty(), 0, maxMessageChars, false, false))
@@ -456,7 +458,9 @@ internal data class ExchangeView(
     val id: Int,
     val service: burp.api.montoya.http.HttpService,
     val request: String,
-    val response: String
+    val response: String,
+    val originalRequest: HttpRequest? = null,
+    val originalResponse: HttpResponse? = null
 )
 
 private fun resolveExchange(
@@ -473,7 +477,7 @@ private fun resolveExchange(
             val item = api.proxy().history().firstOrNull { it.id() == id }
                 ?: error("No Proxy history item with Burp ID $id")
             ExchangeView("PROXY", id, item.finalRequest().httpService(), item.finalRequest().toString(),
-                item.response()?.toString().orEmpty())
+                item.response()?.toString().orEmpty(), item.finalRequest(), item.response())
         }
         "CAPTURED", "REPEATER", "INTRUDER", "MCP" -> {
             val item = TrafficStore.byId(id, selectedSource.takeUnless { it == "CAPTURED" })

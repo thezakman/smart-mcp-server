@@ -114,7 +114,7 @@ class ToolsKtTest {
             assertEquals(expected, text, "Text content doesn't match expected value")
         }
 
-        return text!!
+        return text
     }
 
     private fun setupHttpHeaderMocks() {
@@ -159,6 +159,31 @@ class ToolsKtTest {
         serverManager.shutdown()
     }
 
+    @Test
+    fun `saving a Proxy exchange reuses its native messages`() {
+        val nativeRequest = mockk<HttpRequest>(relaxed = true)
+        val nativeResponse = mockk<burp.api.montoya.http.message.responses.HttpResponse>(relaxed = true)
+        val item = mockk<ProxyHttpRequestResponse>(relaxed = true)
+        every { item.id() } returns 41
+        every { item.finalRequest() } returns nativeRequest
+        every { item.response() } returns nativeResponse
+        every { api.proxy().history() } returns listOf(item)
+        val saved = mockk<burp.api.montoya.http.message.HttpRequestResponse>()
+        mockkStatic(burp.api.montoya.http.message.HttpRequestResponse::class)
+        try {
+            every {
+                burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(nativeRequest, nativeResponse)
+            } returns saved
+            runBlocking {
+                val result = client.callTool("save_exchange_to_organizer", mapOf("source" to "PROXY", "id" to 41))
+                assertFalse(result?.isError == true, result.toString())
+            }
+            verify(exactly = 1) { api.organizer().sendToOrganizer(saved) }
+        } finally {
+            unmockkStatic(burp.api.montoya.http.message.HttpRequestResponse::class)
+        }
+    }
+
     @Nested
     inner class HttpToolsTests {
         @Test
@@ -198,7 +223,8 @@ class ToolsKtTest {
                 }
             }
             every { api.http() } returns httpService
-            every { httpResponse.toString() } returns "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nResponse body"
+            every { httpResponse.response() } returns null
+            every { httpResponse.toString() } returns "wrapper text that is not a response"
             every { httpService.sendRequest(capture(capturedRequest)) } returns httpResponse
 
             runBlocking {
@@ -216,6 +242,8 @@ class ToolsKtTest {
                 assertFalse(text.contains("Error"), 
                     "Expected success response but got error: $text")
                 assertTrue(text.contains("\"exchangeId\":\"mcp-"), text)
+                assertTrue(text.contains("\"responseReceived\":false"), text)
+                assertFalse(text.contains("wrapper text"), text)
             }
 
             verify(exactly = 1) { httpService.sendRequest(any<HttpRequest>()) }

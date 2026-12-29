@@ -249,6 +249,10 @@ object FilteredHistoryChecks {
                 check(result["statusCode"]!!.jsonPrimitive.int == 201)
                 check("replay-secret" in result["response"]!!.jsonObject["text"]!!.jsonPrimitive.content)
                 check("private=query" !in result["endpoint"]!!.jsonPrimitive.content)
+                check(result["responseReceived"]!!.jsonPrimitive.boolean)
+                val recorded = checkNotNull(TrafficStore.byExchangeId(result["exchangeId"]!!.jsonPrimitive.content))
+                check(recorded.messageId == result["messageId"]!!.jsonPrimitive.int)
+                check("replay-secret" in recorded.response) { "Replayed evidence must stay retrievable" }
             }
             scenario("invalid regex, colors and page sizes fail before accessing history") {
                 val before = proxyReads

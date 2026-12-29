@@ -27,8 +27,13 @@ import net.portswigger.mcp.security.DataAccessType
 import net.portswigger.mcp.security.HttpRequestSecurity
 import net.portswigger.mcp.security.filterConfigCredentials
 import java.awt.KeyboardFocusManager
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.regex.Pattern
 import javax.swing.JTextArea
+import javax.swing.SwingUtilities
 
 private suspend fun checkDataAccessOrDeny(
     accessType: DataAccessType, config: McpConfig, api: MontoyaApi, logMessage: String
@@ -94,6 +99,7 @@ internal fun prepareHttp1Content(content: String, normalizeLineEndings: Boolean)
 private val BLANK_LINE_MARKERS = listOf(
     "\r\n\r\n",         // actual CRLF blank line
     "\n\n",              // actual LF blank line
+    "\n\r\n",            // LF header ending followed by a CRLF blank line
     "\\r\\n\\r\\n",     // literal CRLF blank line
     "\\n\\n",            // literal LF blank line
 )
@@ -154,7 +160,7 @@ fun Server.registerTools(
         val request = HttpRequest.httpRequest(toMontoyaService(), fixedContent)
         val response = OutboundRequestGate.withPermit { api.http().sendRequest(request) }
         val responseMessage = runCatching { response?.response() }.getOrNull()
-        val responseText = responseMessage?.toString() ?: response?.toString().orEmpty()
+        val responseText = responseMessage?.toString().orEmpty()
         val captured = TrafficStore.recordMcp(
             request,
             responseMessage,
@@ -193,7 +199,7 @@ fun Server.registerTools(
         val request = HttpRequest.http2Request(toMontoyaService(), headerList, requestBody)
         val response = OutboundRequestGate.withPermit { api.http().sendRequest(request, HttpMode.HTTP_2) }
         val responseMessage = runCatching { response?.response() }.getOrNull()
-        val responseText = responseMessage?.toString() ?: response?.toString().orEmpty()
+        val responseText = responseMessage?.toString().orEmpty()
         val captured = TrafficStore.recordMcp(
             request,
             responseMessage,
@@ -425,19 +431,35 @@ fun Server.registerTools(
     }
 
     if (fullCatalog) mcpTool("get_active_editor_contents", "Outputs the contents of the user's active message editor") {
-        getActiveEditor(api)?.text ?: "<No active editor>"
+        onSwingThread { getActiveEditor(api)?.text } ?: "<No active editor>"
     }
 
     if (fullCatalog) mcpTool<SetActiveEditorContents>("Sets the content of the user's active message editor") {
-        val editor = getActiveEditor(api) ?: return@mcpTool "<No active editor>"
-
-        if (!editor.isEditable) {
-            return@mcpTool "<Current editor is not editable>"
+        onSwingThread {
+            val editor = getActiveEditor(api)
+            when {
+                editor == null -> "<No active editor>"
+                !editor.isEditable -> "<Current editor is not editable>"
+                else -> {
+                    editor.text = text
+                    "Editor text has been set"
+                }
+            }
         }
+    }
+}
 
-        editor.text = text
-
-        "Editor text has been set"
+/** Swing components may only be read or changed on the event thread. A timed-out action never runs later. */
+private fun <T> onSwingThread(action: () -> T): T {
+    val task = FutureTask(action)
+    SwingUtilities.invokeLater(task)
+    return try {
+        task.get(5, TimeUnit.SECONDS)
+    } catch (error: ExecutionException) {
+        throw error.cause ?: error
+    } catch (_: TimeoutException) {
+        task.cancel(false)
+        error("Burp's UI did not respond within 5 seconds; inspect the editor before retrying")
     }
 }
 

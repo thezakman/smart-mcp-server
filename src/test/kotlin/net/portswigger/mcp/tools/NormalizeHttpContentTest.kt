@@ -122,4 +122,13 @@ class NormalizeHttpContentTest {
             assertEquals(expected, normalizeHttpContent(input))
         }
     }
+
+    @Test
+    fun `LF headers followed by a CRLF blank line keep the body verbatim`() {
+        val body = "{\"text\":\"a\\nb\"}\nend"
+        assertEquals(
+            "POST / HTTP/1.1\r\nHost: example.invalid\r\n\r\n$body",
+            normalizeHttpContent("POST / HTTP/1.1\nHost: example.invalid\n\r\n$body")
+        )
+    }
 }

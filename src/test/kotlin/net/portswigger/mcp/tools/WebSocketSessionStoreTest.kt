@@ -140,6 +140,25 @@ class WebSocketSessionStoreTest {
     }
 
     @Test
+    fun `polling keeps its position when idle and reports evicted messages`() {
+        val session = WebSocketSessionStore.add(socket, "wss://example.invalid/socket", "example.invalid", 443, true)
+        fun poll(after: Long?) = webSocketMessagePage(session.id, 100, after)
+        assertEquals("null", poll(null)["nextAfterMessageId"].toString())
+        repeat(3) { WebSocketSessionStore.sendText(session.id, "m$it") }
+        assertEquals("3", poll(null)["nextAfterMessageId"].toString())
+
+        val idle = poll(3)
+        assertEquals("[]", idle["messages"].toString())
+        assertEquals("3", idle["nextAfterMessageId"].toString())
+        assertEquals("0", idle["missedMessages"].toString())
+
+        repeat(70) { WebSocketSessionStore.sendText(session.id, "late$it") }
+        val resumed = poll(3)
+        assertEquals("73", resumed["nextAfterMessageId"].toString())
+        assertEquals("6", resumed["missedMessages"].toString())
+    }
+
+    @Test
     fun `oversized received message is explicitly truncated`() {
         val session = WebSocketSessionStore.add(socket, "wss://example.invalid/socket", "example.invalid", 443, true)
         val text = mockk<TextMessage>()

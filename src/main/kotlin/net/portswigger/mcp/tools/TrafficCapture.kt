@@ -258,7 +258,7 @@ object TrafficStore {
         buffers.clear()
         repeaterTabTitles.clear()
         pendingRepeaterTitles.clear()
-        nextMcpMessageId.set(-1)
+        // Never reuse MCP IDs: Collaborator correlations and saved notes outlive a server restart.
     }
 
     private fun requestFingerprint(request: HttpRequest): String {
@@ -324,6 +324,7 @@ internal fun directExchangeResult(exchange: CapturedExchange, maxMessageChars: I
         put("exchangeId", exchange.exchangeId)
         put("messageId", exchange.messageId)
         put("statusCode", exchange.statusCode?.let(::JsonPrimitive) ?: JsonNull)
+        put("responseReceived", exchange.response.isNotEmpty())
         put("summary", kotlinx.serialization.json.Json.encodeToJsonElement(exchange.summary()))
         put("response", messageWindow(exchange.response, 0, maxMessageChars, false, false))
         put("retrieval", "Use get_captured_exchange_by_id with exchangeId or messageId and contentOffset to retrieve every chunk")

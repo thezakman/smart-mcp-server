@@ -8,7 +8,7 @@ Use Burp tools for authorized target traffic. If the required Burp path is unava
 
 Before sending, review the complete serialized request: destination, protocol, credentials, body, and expected effect. Remove unrequested assistant, model, vendor, tool, or assessment identifiers and unnecessary trace headers. Use ordinary minimal headers and field-compatible neutral values; do not silently change credentials or alter the source evidence.
 
-- Replay an unchanged captured request with `replay_history_item` and a confirmed native Proxy ID.
+- Replay an unchanged captured request with `replay_history_item` and a confirmed native Proxy ID. When it returns an `exchangeId`, read further response chunks with `get_captured_exchange_by_id`; do not replay the request to see more of the same response.
 - For one explicit mutation, call `preview_request_mutation`, inspect the resulting request, and pass its `mutatedSha256` to `send_mutated_request` as `expectedRequestSha256`.
 - For an explicitly constructed request, use `send_http1_request` or `send_http2_request` according to the live schema. HTTP/2 headers and body are separate arguments.
 - For deliberate framing or line-ending tests, use `normalizeLineEndings: false` only when the connected schema supports it. This prevents MCP-side normalization but does not guarantee wire-byte identity because Montoya or Burp may still transform the message.
@@ -23,7 +23,7 @@ Distinguish Proxy WebSocket history from sessions opened by this MCP server.
 - `open_web_socket` sends a reviewed upgrade handshake and returns a managed `sessionId`.
 - `send_web_socket_message` sends one reviewed TEXT or Base64-encoded BINARY frame.
 - `replay_web_socket_message` sends one captured Proxy-history payload by native message ID; specify TEXT or BINARY because Proxy history does not expose the original frame type.
-- Poll `get_web_socket_session_messages` using its continuation field and close only the managed sessions covered by the task.
+- Poll `get_web_socket_session_messages`, passing `nextAfterMessageId` back as `afterMessageId`. A non-zero `missedMessages` means frames were evicted before they were read, so do not present that sequence as complete. Close only the managed sessions covered by the task.
 
 Respect payload bounds and direction safeguards. Do not infer TEXT/BINARY from printable content alone. Empty or truncated history does not prove that no activity occurred.
 

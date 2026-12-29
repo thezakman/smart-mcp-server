@@ -136,7 +136,8 @@ internal fun Server.registerFilteredHistoryTools(
         "Replay one captured request by its native Burp # ID without changing it. Uses the original Montoya " +
             "request, preserving service and HTTP protocol, and passes through Burp MCP's existing per-target " +
             "request approval. No payload injection, batching or automatic retries. Returns a bounded response " +
-            "with credentials intact by default; redactSecrets=true is explicit opt-in.",
+            "with credentials intact by default; redactSecrets=true is explicit opt-in. The exchange is recorded; " +
+            "use its exchangeId with get_captured_exchange_by_id to read further chunks.",
         behavior = BURP_GATED_TOOL
     ) {
         require(index >= 0) { "index must be a non-negative native Burp ID" }
@@ -153,13 +154,17 @@ internal fun Server.registerFilteredHistoryTools(
         if (!allowed) return@mcpTool "Send HTTP request denied by Burp Suite"
         val result = OutboundRequestGate.withPermit { api.http().sendRequest(request) }
         val response = result.response()
+        val captured = TrafficStore.recordMcp(request, response, response?.toString().orEmpty())
         buildJsonObject {
             put("sourceId", index)
+            put("exchangeId", captured.exchangeId)
+            put("messageId", captured.messageId)
+            put("responseReceived", response != null)
             put("statusCode", response?.statusCode()?.toInt()?.let(::JsonPrimitive) ?: JsonNull)
             put("endpoint", request.url().substringBefore('?').substringBefore('#'))
             put("redactSecrets", redactSecrets)
             put("compact", compact)
-            put("response", messageWindow(response?.toString().orEmpty(), 0,
+            put("response", messageWindow(captured.response, 0,
                 maxMessageChars, redactSecrets, compact))
             put("responseStartMillis", result.timingData().orElse(null)
                 ?.timeBetweenRequestSentAndStartOfResponse()?.toMillis()?.let(::JsonPrimitive) ?: JsonNull)

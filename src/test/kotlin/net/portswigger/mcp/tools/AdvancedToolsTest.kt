@@ -80,6 +80,19 @@ class AdvancedToolsTest {
     }
 
     @Test
+    fun `a missing response is reported and MCP IDs are not reused after a restart`() {
+        val request = mockk<HttpRequest>(relaxed = true)
+        val first = TrafficStore.recordMcp(request, null, "")
+        val result = Json.parseToJsonElement(directExchangeResult(first, 256)).jsonObject
+        assertEquals("false", result.getValue("responseReceived").jsonPrimitive.content)
+
+        TrafficStore.shutdown()
+        val second = TrafficStore.recordMcp(request, null, "")
+        assertTrue(second.messageId < first.messageId)
+        assertEquals(null, TrafficStore.byExchangeId(first.exchangeId))
+    }
+
+    @Test
     fun `response comparison separates status code from protocol and preserves body line endings`() {
         val service = mockk<HttpService>()
         fun analyzed(id: Int, status: String, body: String) = analyzeExchange(
