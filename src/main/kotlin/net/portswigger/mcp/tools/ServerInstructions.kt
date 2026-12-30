@@ -27,14 +27,18 @@ internal val SERVER_INSTRUCTIONS = """
     profiles, use the sending tools carefully. Preview mutations before sending them. Every send remains subject to Burp's per-target approval and
     the configured concurrency limit. Do not turn a single mutation into a batch or retry it automatically.
 
-    Direct HTTP sends return an in-session exchangeId and messageId. Retrieve more chunks with
-    get_captured_exchange_by_id when needed to answer the question or collect complete evidence.
+    Direct HTTP sends, including replay_history_item, return an in-session exchangeId and messageId. Never resend a
+    request to read more of its response. responseReceived=false means no response was captured, not that the target
+    did not process the request. Retrieve more chunks with get_captured_exchange_by_id when needed to answer the question or collect complete evidence.
     Follow nextOffset for the part you still need, and save the exchange to Organizer when it should become project evidence.
 
     For WebSocket interaction, open one reviewed upgrade request with open_web_socket, use the returned sessionId,
-    send only one reviewed frame at a time, and poll get_web_socket_session_messages with afterMessageId. Replay a
-    captured frame only by its native Burp ID and explicit TEXT/BINARY type. Close sessions when finished. WebSocket
+    send only one reviewed frame at a time, and poll get_web_socket_session_messages, passing nextAfterMessageId back as
+    afterMessageId. missedMessages above zero means the sequence is incomplete. Replay a captured frame only by its native Burp ID and explicit TEXT/BINARY type. Close sessions when finished. WebSocket
     handshakes and frames remain subject to target approval, data access approval where applicable, and concurrency limits.
+
+    Regex searches stop with an explicit error when they exceed their time or size limit. That error is not an empty
+    result: narrow the filters or simplify the expression.
 
     Use compare_http_exchanges for pairs and compare_auth_controls for anonymous, invalid-token and valid-token
     controls without generating traffic. Preserve native Burp IDs and MCP exchange IDs in notes and results so

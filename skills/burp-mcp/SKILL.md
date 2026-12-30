@@ -36,6 +36,8 @@ Use the identifier returned by the same source. Proxy IDs, Organizer IDs, WebSoc
 - For `search_http_history`, select the fields you need on the first page, such as `["id", "method", "host", "path", "statusCode"]`. Pass `nextCursor` back as `cursor` with the same filters, projection, and sort. The cursor carries the snapshot. For offset-based history tools, use `nextOffset` as `offset` and pass `snapshotMaxId` only if the tool accepts it.
 - For `get_http_exchange`, use `parts: ["SUMMARY"]` for metadata or `parts: ["RESPONSE"]` for the response alone. Pass a part's `nextOffset` as `contentOffset` when more of that part is needed. `complete: true` means no requested part was omitted by the output budget. Individual parts can still have unread content. If a needed part appears in `omittedParts`, request it alone at the same `contentOffset` instead of repeating the combined call.
 
+A regex search that exceeds its time or size limit returns an explicit error. Narrow the filters or simplify the expression; do not report it as no matches.
+
 An empty result may reflect scope, color, static-asset, or other filters rather than the absence of traffic. Refine filters before increasing output limits.
 
 Repeater and Intruder capture may cover only traffic observed after the extension loaded. Editor snapshots do not expose undisplayed native back/forward history. Preserve reported attribution confidence; a probable association is not proof of a specific source tab.

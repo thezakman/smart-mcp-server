@@ -126,6 +126,8 @@ class McpServerIntegrationTest {
             assertEquals(true, guideTool.annotations?.readOnlyHint)
             assertEquals(false, guideTool.annotations?.openWorldHint)
             assertEvidenceGuideResponse()
+            val diagnostics = client.callTool("get_mcp_diagnostics", emptyMap()).toString()
+            assertTrue(diagnostics.contains("extensionVersion"), diagnostics)
             assertTrue(tools.size in 31..49, "Core catalog should stay compact; got ${tools.size} tools")
 
             listOf("select_burp_tool", "select_repeater_tab", "select_organizer_item").forEach { name ->

@@ -58,7 +58,7 @@ class KtorServerManager(private val api: MontoyaApi) : ServerManager {
                 val mcpServer = Server(
                     serverInfo = Implementation(
                         "burp-suite",
-                        KtorServerManager::class.java.`package`.implementationVersion ?: "development"
+                        EXTENSION_VERSION
                     ), options = ServerOptions(
                         capabilities = ServerCapabilities(
                             tools = ServerCapabilities.Tools(listChanged = false),

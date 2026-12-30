@@ -253,5 +253,7 @@ class AdvancedToolsTest {
         assertTrue(SERVER_INSTRUCTIONS.contains("Preview mutations before sending"))
         assertTrue(SERVER_INSTRUCTIONS.contains("Do not turn a single mutation into a batch"))
         assertTrue(SERVER_INSTRUCTIONS.contains("returned unchanged by default"))
+        listOf("replay_history_item", "responseReceived=false", "nextAfterMessageId", "missedMessages")
+            .forEach { assertTrue(SERVER_INSTRUCTIONS.contains(it), it) }
     }
 }

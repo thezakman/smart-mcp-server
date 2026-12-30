@@ -5,7 +5,7 @@
 <h1 align="center">Smart Burp MCP Server</h1>
 
 <p align="center">
-  <strong>Extension 1.15.3</strong> &nbsp;·&nbsp;
+  <strong>Extension 1.15.4</strong> &nbsp;·&nbsp;
   <strong>Montoya API 2026.7 — latest official release</strong>
 </p>
 
@@ -24,7 +24,7 @@ response comparison, diagnostics and reviewed single-request mutations.
 The extension is built against
 [Montoya API 2026.7](https://github.com/PortSwigger/burp-extensions-montoya-api/releases/tag/2026.7), the latest
 official Montoya release published by PortSwigger. The Montoya version and the extension version are independent:
-Montoya identifies the Burp API compatibility level, while `1.15.3` identifies this Smart Burp MCP release.
+Montoya identifies the Burp API compatibility level, while `1.15.4` identifies this Smart Burp MCP release.
 
 For more information about the protocol visit: [modelcontextprotocol.io](https://modelcontextprotocol.io/)
 
@@ -287,7 +287,7 @@ The default **Core** profile exposes the modern tools used for compact discovery
 analysis and reviewed sends. Select **Full compatibility** in Burp to additionally expose the overlapping legacy
 history tools, raw tab constructors, editor controls and encoding utilities.
 
-With Burp Suite Professional, version 1.15.3 exposes **49 tools** in the default Core profile. Scanner and
+With Burp Suite Professional, version 1.15.4 exposes **49 tools** in the default Core profile. Scanner and
 Collaborator account for the Professional-only entries, so the exact count can differ by Burp edition and selected
 tool profile. `get_mcp_diagnostics` reports the active profile, tool count and complete schema size at runtime.
 
@@ -465,7 +465,7 @@ Organizer, Site Map and capture workflows also incorporate reviewed ideas from
 | `compare_http_exchanges` | Compare two captured responses | No target traffic |
 | `preview_request_mutation` | Render one explicit request mutation for review | No target traffic |
 | `send_mutated_request` | Send the exact reviewed mutation once | Preview hash and target approval required |
-| `get_mcp_diagnostics` | Show endpoints, runtime, catalog/schema cost, history index, per-tool output/timing, proxy and buffer status | No target traffic |
+| `get_mcp_diagnostics` | Show endpoints, runtime, extension version, catalog/schema cost, per-tool output/timing, proxy and buffer status | No target traffic |
 | `get_mcp_action_log` | Show bounded local tool audit events and returned character counts | Detailed mode includes bounded arguments; response bodies are not stored |
 
 ### WebSocket workflow

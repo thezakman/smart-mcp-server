@@ -13,6 +13,10 @@ import net.portswigger.mcp.tools.ToolAuditLog
 import net.portswigger.mcp.tools.WebSocketSessionStore
 import java.time.Instant
 
+/** Version of the loaded JAR; tests and IDE runs have no manifest. */
+internal val EXTENSION_VERSION: String =
+    KtorServerManager::class.java.`package`.implementationVersion?.takeIf(String::isNotBlank) ?: "development"
+
 object RuntimeDiagnostics {
     @Volatile private var state: String = "STOPPED"
     @Volatile private var changedAt: String = Instant.now().toString()
@@ -46,6 +50,7 @@ object RuntimeDiagnostics {
     }
 
     fun snapshot(config: McpConfig) = buildJsonObject {
+        put("extensionVersion", EXTENSION_VERSION)
         put("state", state)
         put("legacySseEndpoint", "http://${config.host}:${config.port}")
         put("streamableHttpEndpoint", "http://${config.host}:${config.port}/mcp")

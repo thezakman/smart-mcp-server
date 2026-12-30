@@ -14,7 +14,7 @@ Before sending, review the complete serialized request: destination, protocol, c
 - For deliberate framing or line-ending tests, use `normalizeLineEndings: false` only when the connected schema supports it. This prevents MCP-side normalization but does not guarantee wire-byte identity because Montoya or Burp may still transform the message.
 - To prepare manual work without sending, use `create_repeater_tab_from_history` or `send_history_item_to_intruder`. The latter prepares Intruder but does not start an attack.
 
-Do not automatically retry a send after a timeout: the target may have received it. Reconcile captured traffic and the action log before deciding whether another send is justified. If no response was captured, report the attempt and limitation without inventing a status or impact. A direct MCP response and a confirmed Proxy-history entry are separate evidence states.
+Do not automatically retry a send after a timeout: the target may have received it. Reconcile captured traffic and the action log before deciding whether another send is justified. `responseReceived: false` means no response was captured, not that the target did not process the request. In that case, report the attempt and limitation without inventing a status or impact. A direct MCP response and a confirmed Proxy-history entry are separate evidence states.
 
 ## Managed WebSockets
 
@@ -37,7 +37,7 @@ Server/profile reconnects may reuse the Collaborator client while the same exten
 
 ## Configuration, logs, and version state
 
-Use `get_mcp_diagnostics` to identify the loaded extension version, endpoints, profile, and runtime state. Return only the diagnostic fields needed for the task.
+Use `get_mcp_diagnostics` to identify the loaded extension version (`server.extensionVersion`, from 1.15.4), endpoints, profile, and runtime state. Return only the diagnostic fields needed for the task.
 
 Before changing settings, export the relevant scope with `output_project_options` or `output_user_options`. Apply the smallest necessary fragment through `set_project_options` or `set_user_options`, preserving the required top-level object and merge semantics from the live schema. Do not enable mutation tools or disable approvals merely to make a denied call succeed.
 
